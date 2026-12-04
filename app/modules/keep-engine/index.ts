@@ -23,7 +23,7 @@ export type DownloadResult = {
   duration?: number | null;
 };
 
-export type Service = 'youtube' | 'instagram' | 'x';
+export type Service = 'youtube' | 'instagram' | 'x' | 'facebook';
 
 /** How hard the engine pushes. Chosen automatically; see src/lib/gears.ts. */
 export type Gear = 'steady' | 'auto' | 'turbo';
@@ -39,7 +39,12 @@ type NativeDownloadOptions = {
   fresh: boolean;
 };
 
-const COOKIE_DOMAIN: Record<Service, string> = { youtube: '.youtube.com', instagram: '.instagram.com', x: '.x.com' };
+const COOKIE_DOMAIN: Record<Service, string> = {
+  youtube: '.youtube.com',
+  instagram: '.instagram.com',
+  x: '.x.com',
+  facebook: '.facebook.com',
+};
 
 type NativeEngine = {
   prepare(): Promise<{ version: string | null }>;

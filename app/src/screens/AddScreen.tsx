@@ -107,7 +107,7 @@ export function AddScreen({
           {atOnce === 1 ? 'They download one after another.' : `Up to ${atOnce} download at once.`}
         </Text>
         <Text style={[type.micro, { color: c.tertiary, marginTop: space.m, marginBottom: space.xl }]}>
-          YOUTUBE · INSTAGRAM · X
+          YOUTUBE · INSTAGRAM · X · FACEBOOK
         </Text>
 
         <View style={[styles.input, { backgroundColor: c.surfaceRaised, borderColor: c.hairline }]}>
@@ -124,7 +124,7 @@ export function AddScreen({
               );
               setNotice(null);
             }}
-            placeholder={'youtube.com/watch?v=…\ninstagram.com/reel/…\nx.com/user/status/…'}
+            placeholder={'youtube.com/watch?v=…\ninstagram.com/reel/…\nx.com/user/status/…\nfacebook.com/reel/…'}
             placeholderTextColor={c.tertiary}
             multiline
             autoCapitalize="none"

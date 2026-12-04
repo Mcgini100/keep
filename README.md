@@ -1,6 +1,6 @@
 # Keep
 
-A quiet, focused Android app for saving YouTube, Instagram and X (Twitter) videos. Paste one link or a whole list, and Keep downloads several at once, entirely on your phone. No server, no account, no computer needed.
+A quiet, focused Android app for saving YouTube, Instagram, X (Twitter) and Facebook videos. Paste one link or a whole list, and Keep downloads several at once, entirely on your phone. No server, no account, no computer needed.
 
 ## ⬇️ Download
 
@@ -35,7 +35,7 @@ The icon is a bowl holding a ball: something kept. The source is `design/keep-ic
 - **Paste many links at once.** Put them one per line, separate them with commas, or leave them inside a message. Duplicates and unsupported links are filtered out before you start.
 - **Concurrent queue.** Up to five downloads run side by side (three by default), started in the order you added them. Choose how many under **Settings → Downloads at once**; set it to 1 for the old one-at-a-time behaviour.
 - **Keeps going in the background.** Leave Keep and downloads carry on, with their progress in a notification. Keep holds the phone awake and Wi-Fi on only while something is downloading.
-- **Automatic gears.** Every download starts in a gear tuned for its service: YouTube in chunks to dodge throttling, Instagram's separate video and audio in parallel, X's hundreds of small fragments eight at a time. If a download crawls, Keep shifts up to Turbo; if its connection drops, it shifts down to Steady. Either way it picks up from where it stopped instead of starting over.
+- **Automatic gears.** Every download starts in a gear tuned for its service: YouTube in chunks to dodge throttling, Instagram's and Facebook's separate video and audio in parallel, X's hundreds of small fragments eight at a time. If a download crawls, Keep shifts up to Turbo; if its connection drops, it shifts down to Steady. Either way it picks up from where it stopped instead of starting over.
 - **Queue control.** Pause and resume everything, cancel any running item, move any item to the top, or remove items.
 - **Retry.** Retry one failed download, or all of them at once.
 - **Formats.** Video (MP4, H.264 for universal playback) or audio only (M4A), at Best, 1080p, 720p, 480p or 360p.
@@ -43,12 +43,12 @@ The icon is a bowl holding a ball: something kept. The source is `design/keep-ic
 - **Gallery.** Videos are saved to a **Keep** album in your Gallery. You can turn this off.
 - **Library.** Everything you've kept, filtered by video or audio. Tap to share, long press to delete.
 - **Clipboard.** Open Keep with a link copied and it offers to add it.
-- **YouTube, Instagram and X sign-in (optional).** YouTube now often asks to *confirm you're not a bot*, and Instagram blocks most signed-out downloads. X needs a session for protected accounts and posts marked sensitive. Sign in once under **Settings → Accounts**, on the real Google, Instagram or X page inside the app, and downloads use your session. Keep stores only the session, never your password. A spare Google account is safest.
+- **YouTube, Instagram, X and Facebook sign-in (optional).** YouTube now often asks to *confirm you're not a bot*, and Instagram blocks most signed-out downloads. X needs a session for protected accounts and posts marked sensitive, and Facebook for videos shared with friends or in private groups. Sign in once under **Settings → Accounts**, on the real Google, Instagram, X or Facebook page inside the app, and downloads use your session. Keep stores only the session, never your password. A spare Google account is safest.
 - **Error details.** Tap a failed download to see exactly what went wrong, and copy it to share.
-- **Self-updating engine.** yt-dlp updates itself once a day, or whenever you tap **Update** in Settings, so downloads keep working when YouTube, Instagram or X change.
+- **Self-updating engine.** yt-dlp updates itself once a day, or whenever you tap **Update** in Settings, so downloads keep working when YouTube, Instagram, X or Facebook change.
 - **Survives restarts.** The queue, library and settings are saved. Interrupted downloads start again automatically.
 
-Supported links: YouTube videos, Shorts, Music and live replays; Instagram posts, reels and IGTV; and X / Twitter posts with video or GIFs (`x.com` or `twitter.com`, including `/video/2` for a post's second video).
+Supported links: YouTube videos, Shorts, Music and live replays; Instagram posts, reels and IGTV; and X / Twitter posts with video or GIFs (`x.com` or `twitter.com`, including `/video/2` for a post's second video); and Facebook videos, reels, Watch, live replays and video posts (`facebook.com`, `m.facebook.com`, `fb.watch` and `facebook.com/share/v/…` share links).
 
 ## How it works
 
@@ -82,7 +82,7 @@ app/
   src/lib/links.ts           link extraction and platform detection
   src/lib/store.tsx          queue state and concurrent worker pool
   src/lib/scheduler.ts       picks which pending items start next
-  src/screens/               Add, Queue, Library, Settings, Instagram sign-in
+  src/screens/               Add, Queue, Library, Settings, service sign-in
   src/components/            shared UI pieces
 .github/workflows/android.yml  builds and publishes the APK
 ```

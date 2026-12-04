@@ -15,17 +15,21 @@ export function friendlyError(raw: string | undefined, platform?: string): strin
     return 'YouTube rejected this session or network. If already signed in, update the engine and copy the error details.';
   if (l.includes('age') && (l.includes('confirm your age') || l.includes('age-restricted') || l.includes('inappropriate')))
     return 'This video is age-restricted. Sign in to YouTube in Settings, then retry.';
-  if (l.includes('login required') || l.includes('log in') || l.includes('private') || l.includes('cookies'))
+  if (l.includes('login required') || l.includes('log in') || l.includes('registered users') || l.includes('private') || l.includes('cookies'))
     return platform === 'instagram'
       ? 'Instagram needs you signed in. Go to Settings → Instagram → Sign in.'
       : platform === 'x'
         ? 'This post is protected or marked sensitive. Go to Settings → X → Sign in.'
-        : 'This video is private or needs a sign-in. Try Settings → YouTube → Sign in.';
+        : platform === 'facebook'
+          ? 'This video is only for signed-in viewers. Go to Settings → Facebook → Sign in.'
+          : 'This video is private or needs a sign-in. Try Settings → YouTube → Sign in.';
   if (l.includes('unavailable') || l.includes('removed') || l.includes('does not exist') || l.includes('404'))
     return 'This video is no longer available.';
   if (l.includes('unsupported url')) return "This link isn't supported.";
   if (platform === 'x' && (l.includes('no video could be found') || l.includes('no video in this')))
     return "This post doesn't contain a video.";
+  if (platform === 'facebook' && (l.includes('cannot parse data') || l.includes('unable to extract')))
+    return 'Facebook changed its page. Update the engine in Settings, then retry.';
   if (l.includes('no video formats') || l.includes('requested format'))
     return "Couldn't find a playable version. Try another quality, or update the engine in Settings.";
   if (l.includes('unable to download') || l.includes('network') || l.includes('timed out') || l.includes('resolve'))
