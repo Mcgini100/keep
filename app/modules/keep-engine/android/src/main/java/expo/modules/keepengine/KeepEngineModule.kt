@@ -42,6 +42,7 @@ class KeepEngineModule : Module() {
     Thread(r, "keep-engine-download-${downloadThreads.incrementAndGet()}")
   }
   private val gallery = Executors.newSingleThreadExecutor { r -> Thread(r, "keep-engine-gallery") }
+  private val updates = Executors.newSingleThreadExecutor { r -> Thread(r, "keep-engine-updates") }
   /** Downloads share the read side; an engine update needs the write side. */
   private val engineLock = ReentrantReadWriteLock()
   /** Guards picking a free file name in the library when jobs finish together. */
@@ -56,7 +57,54 @@ class KeepEngineModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("KeepEngine")
 
-    Events("onProgress")
+    Events("onProgress", "onUpdateProgress")
+
+    // ---- self-update ------------------------------------------------------ //
+
+    Function("appVersion") {
+      val info = KeepUpdater.installed(context)
+      mapOf("versionName" to info.versionName, "versionCode" to KeepUpdater.installedVersionCode(context).toDouble())
+    }
+
+    AsyncFunction("checkForUpdate") { promise: Promise ->
+      control.execute {
+        try {
+          val release = KeepUpdater.latest()
+          val newer = release != null && release.versionCode > KeepUpdater.installedVersionCode(context)
+          promise.resolve(if (newer) release!!.toMap() else null)
+        } catch (e: Throwable) {
+          promise.reject("ERR_UPDATE_CHECK", e.message ?: "Couldn't check for updates", e)
+        }
+      }
+    }
+
+    // Downloads, verifies and opens the installer. Resolves "needs-permission"
+    // when Android must first be told Keep may install updates.
+    AsyncFunction("installUpdate") { promise: Promise ->
+      updates.execute {
+        try {
+          val ctx = context
+          val release = KeepUpdater.latest() ?: throw IllegalStateException("No update is published")
+          check(release.versionCode > KeepUpdater.installedVersionCode(ctx)) { "Keep is up to date" }
+          val apk = KeepUpdater.download(ctx, release) { p -> sendEvent("onUpdateProgress", mapOf("progress" to p)) }
+          if (!KeepUpdater.canInstall(ctx)) {
+            promise.resolve("needs-permission")
+            return@execute
+          }
+          KeepUpdater.clearNotification(ctx)
+          KeepUpdater.install(ctx, apk)
+          promise.resolve("installing")
+        } catch (e: Throwable) {
+          promise.reject("ERR_UPDATE", e.message ?: "Update failed", e)
+        }
+      }
+    }
+
+    Function("canInstallUpdates") { KeepUpdater.canInstall(context) }
+
+    Function("openInstallPermission") { KeepUpdater.openInstallPermission(context) }
+
+    Function("setUpdateChecks") { enabled: Boolean -> KeepUpdater.schedule(context, enabled) }
 
     /** Unpacks the runtime on first launch (a few seconds) and reports the yt-dlp version. */
     AsyncFunction("prepare") { promise: Promise ->

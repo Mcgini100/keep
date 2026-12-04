@@ -28,6 +28,8 @@ export const defaultSettings: Settings = {
   watchClipboard: RNPlatform.OS === 'android',
   lastEngineUpdate: 0,
   concurrency: DEFAULT_CONCURRENCY,
+  updateNotifications: true,
+  skippedUpdate: 0,
 };
 
 type State = {

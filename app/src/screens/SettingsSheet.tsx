@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Engine, engineAvailable, type Service } from '../../modules/keep-engine';
 import { Card, Hairline, Row, Segmented, SectionLabel, TextButton, ToggleRow } from '../components/ui';
 import { useQueue } from '../lib/store';
+import { useUpdates } from '../lib/updates';
 import type { Kind, Quality } from '../lib/types';
 import { space, type, usePalette } from '../theme';
 import { SignInSheet } from './SignInSheet';
@@ -39,6 +40,17 @@ const ACCOUNTS: { service: Service; label: string; detail: string; signedInDetai
 
 export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const c = usePalette();
+  const u = useUpdates();
+  const updateDetail =
+    u.status === 'checking'
+      ? 'Checking…'
+      : u.status === 'available' && u.release
+        ? `${u.release.versionName} is ready`
+        : u.status === 'current'
+          ? 'Up to date'
+          : u.status === 'error'
+            ? u.error ?? "Couldn't check for updates"
+            : 'Updates come from the Keep releases on GitHub';
   const q = useQueue();
   const s = q.settings;
   const [signedIn, setSignedIn] = useState<Record<Service, boolean>>({ youtube: false, instagram: false, x: false, facebook: false });
@@ -182,6 +194,26 @@ export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose:
           <Text style={[type.caption, styles.foot, { color: c.secondary }]}>
             Everything happens on this phone. Keep updates its engine once a day so YouTube, Instagram, X and Facebook keep working.
           </Text>
+
+          <SectionLabel>App</SectionLabel>
+          <Card>
+            <Row label={u.installed?.versionName ? `Keep ${u.installed.versionName}` : 'Keep'} detail={updateDetail}>
+              {u.status === 'checking' ? (
+                <ActivityIndicator color={c.secondary} />
+              ) : u.status === 'available' ? (
+                <TextButton label="Update" onPress={() => void u.check(true)} />
+              ) : (
+                <TextButton label="Check" onPress={() => void u.check(true)} />
+              )}
+            </Row>
+            <Hairline />
+            <ToggleRow
+              label="Tell me about updates"
+              detail="A notification when a new version is out, even when Keep is closed."
+              value={s.updateNotifications}
+              onChange={(v) => q.updateSettings({ updateNotifications: v })}
+            />
+          </Card>
 
           <Text style={[type.caption, styles.foot, { color: c.tertiary, textAlign: 'center', marginTop: space.xxl }]}>
             Only download content you own or have permission to save.

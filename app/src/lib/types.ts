@@ -52,6 +52,10 @@ export type Settings = {
   lastEngineUpdate: number;
   /** Downloads that may run at the same time (1–5). */
   concurrency: number;
+  /** Check for new versions of Keep in the background and notify. */
+  updateNotifications: boolean;
+  /** Version the user chose "Later" for; not offered again on open. */
+  skippedUpdate: number;
 };
 
 export type EngineState = {
