@@ -10,6 +10,8 @@ import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-
 
 import { extractLinks, linkKey } from './src/lib/links';
 import { QueueProvider, useQueue } from './src/lib/store';
+import { UpdateProvider } from './src/lib/updates';
+import { UpdateSheet } from './src/components/UpdateSheet';
 import { ACTION_BAR_HEIGHT, AddScreen } from './src/screens/AddScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
 import { QueueScreen } from './src/screens/QueueScreen';
@@ -173,6 +175,7 @@ function Shell() {
       />
       <TabBar tab={tab} onChange={setTab} />
       <SettingsSheet visible={settings} onClose={() => setSettings(false)} />
+      <UpdateSheet />
       <StatusBar style="auto" />
     </View>
   );
@@ -191,7 +194,9 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <QueueProvider>
-        <Shell />
+        <UpdateProvider>
+          <Shell />
+        </UpdateProvider>
       </QueueProvider>
     </SafeAreaProvider>
   );

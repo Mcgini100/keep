@@ -10,7 +10,7 @@ A quiet, focused Android app for saving YouTube, Instagram, X (Twitter) and Face
 2. Open the downloaded `keep.apk`.
 3. If Android asks, allow your browser to **install unknown apps**, then tap **Install**.
 
-New versions install straight over the old one, and your library is kept. All builds are listed on the [Releases page](https://github.com/Mcgini100/keep/releases).
+New versions install straight over the old one, and your library is kept. Once Keep is installed it updates itself: it checks for a new version whenever you open it, and twice a day in the background it sends a notification when one is out. Tap **Update**, then confirm on Android's install screen (Android always asks for apps installed outside a store). The first time, Android also asks you to allow Keep to install updates. All builds are listed on the [Releases page](https://github.com/Mcgini100/keep/releases).
 
 > Works on 64-bit (arm64) Android phones running Android 7.0 or newer, which covers almost every phone made since 2017. The first launch takes a few seconds while the download engine unpacks.
 

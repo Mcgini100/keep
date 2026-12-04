@@ -55,6 +55,26 @@ type NativeEngine = {
   sessionCookies(service: Service): Promise<string | null>;
   signOut(service: Service): Promise<boolean>;
   addListener(event: 'onProgress', listener: (e: ProgressEvent) => void): EventSubscription;
+  addListener(event: 'onUpdateProgress', listener: (e: { progress: number }) => void): EventSubscription;
+  appVersion(): { versionName: string | null; versionCode: number };
+  checkForUpdate(): Promise<Release | null>;
+  installUpdate(): Promise<'installing' | 'needs-permission'>;
+  canInstallUpdates(): boolean;
+  openInstallPermission(): void;
+  setUpdateChecks(enabled: boolean): void;
+};
+
+/** A newer published version of Keep. */
+export type Release = {
+  versionCode: number;
+  versionName: string;
+  tag: string;
+  apkUrl: string;
+  sha256: string | null;
+  size: number;
+  notes: string;
+  publishedAt: string;
+  pageUrl: string;
 };
 
 const native = requireOptionalNativeModule<NativeEngine>('KeepEngine');
@@ -86,4 +106,15 @@ export const Engine = {
   signOut: (service: Service) => (native ? native.signOut(service) : Promise.resolve(false)),
   onProgress: (listener: (e: ProgressEvent) => void): EventSubscription | null =>
     native ? native.addListener('onProgress', listener) : null,
+
+  // Self-update from GitHub releases.
+  appVersion: () => (native ? native.appVersion() : null),
+  /** The latest release if it's newer than this install, else null. */
+  checkForUpdate: () => (native ? native.checkForUpdate() : Promise.resolve(null)),
+  installUpdate: () => engine().installUpdate(),
+  canInstallUpdates: () => (native ? native.canInstallUpdates() : false),
+  openInstallPermission: () => native?.openInstallPermission(),
+  setUpdateChecks: (enabled: boolean) => native?.setUpdateChecks(enabled),
+  onUpdateProgress: (listener: (e: { progress: number }) => void): EventSubscription | null =>
+    native ? native.addListener('onUpdateProgress', listener) : null,
 };

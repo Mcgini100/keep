@@ -23,4 +23,6 @@ dependencies {
   implementation "io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid"
   // Notifications and the foreground service that keeps downloads running in the background.
   implementation "androidx.core:core-ktx:1.13.1"
+  // Twice-daily background check for a new version of Keep.
+  implementation "androidx.work:work-runtime-ktx:2.9.1"
 }
