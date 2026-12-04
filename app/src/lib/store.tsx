@@ -122,12 +122,18 @@ function reducer(state: State, action: Action): State {
 
 const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
-async function saveToPhotos(uri: string): Promise<boolean> {
+/**
+ * Copies a video into the phone's Gallery. On Android 10+ the engine may first
+ * re-encode a GIF-style clip so the Gallery can play it; the result says which
+ * library file it ended up as.
+ */
+async function saveToPhotos(uri: string): Promise<{ saved: boolean; uri?: string; size?: number }> {
   if (RNPlatform.OS === 'android' && Number(RNPlatform.Version) >= 29) {
-    return Engine.saveToGallery(uri);
+    const res = await Engine.saveToGallery(uri);
+    return { saved: true, uri: res.uri, size: res.size };
   }
   const perm = await requestPermissionsAsync(true);
-  if (!perm.granted) return false;
+  if (!perm.granted) return { saved: false };
   const album = await Album.get(ALBUM);
   if (album) {
     await Asset.create(uri, album);
@@ -135,7 +141,7 @@ async function saveToPhotos(uri: string): Promise<boolean> {
     const asset = await Asset.create(uri);
     await Album.create(ALBUM, [asset], false);
   }
-  return true;
+  return { saved: true };
 }
 
 export function deleteLocalFile(uri?: string | null) {
@@ -310,7 +316,7 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
         let savedToPhotos = false;
         if (item.kind === 'video' && stateRef.current.settings.saveToPhotos) {
           try {
-            savedToPhotos = await saveToPhotos(res.uri);
+            savedToPhotos = (await saveToPhotos(res.uri)).saved;
           } catch {
             savedToPhotos = false;
           }
@@ -392,8 +398,13 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
 
   const saveItemToGallery = useCallback(async (item: Item) => {
     if (!item.localUri || item.kind !== 'video') throw new Error('Video file is unavailable.');
-    if (!await saveToPhotos(item.localUri)) throw new Error('Gallery access was not granted.');
-    dispatch({ type: 'patch', id: item.id, patch: { savedToPhotos: true } });
+    const res = await saveToPhotos(item.localUri);
+    if (!res.saved) throw new Error('Gallery access was not granted.');
+    dispatch({
+      type: 'patch',
+      id: item.id,
+      patch: { savedToPhotos: true, ...(res.uri ? { localUri: res.uri } : {}), ...(res.size ? { size: res.size } : {}) },
+    });
   }, []);
 
   // ---- automatic gear shifting ------------------------------------------ //

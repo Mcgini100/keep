@@ -51,7 +51,8 @@ type NativeEngine = {
   update(): Promise<{ updated: boolean; version: string | null }>;
   download(id: string, url: string, options: NativeDownloadOptions): Promise<DownloadResult>;
   cancel(id: string): boolean;
-  saveToGallery(uri: string): Promise<boolean>;
+  /** Resolves with the library file actually saved, which may have been re-encoded. */
+  saveToGallery(uri: string): Promise<{ uri: string; size: number }>;
   sessionCookies(service: Service): Promise<string | null>;
   signOut(service: Service): Promise<boolean>;
   addListener(event: 'onProgress', listener: (e: ProgressEvent) => void): EventSubscription;
