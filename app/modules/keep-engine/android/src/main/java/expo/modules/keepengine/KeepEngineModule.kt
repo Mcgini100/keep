@@ -174,6 +174,7 @@ class KeepEngineModule : Module() {
       val (url, markers) = when (service) {
         "youtube" -> "https://www.youtube.com" to listOf("SAPISID=", "__Secure-3PSID=", "LOGIN_INFO=")
         "x" -> "https://x.com" to listOf("auth_token=")
+        "facebook" -> "https://www.facebook.com" to listOf("c_user=")
         else -> "https://www.instagram.com" to listOf("sessionid=")
       }
       val header = CookieManager.getInstance().getCookie(url)
@@ -190,6 +191,7 @@ class KeepEngineModule : Module() {
       val targets = when (service) {
         "youtube" -> listOf("https://www.youtube.com" to ".youtube.com", "https://accounts.google.com" to ".google.com")
         "x" -> listOf("https://x.com" to ".x.com", "https://twitter.com" to ".twitter.com")
+        "facebook" -> listOf("https://www.facebook.com" to ".facebook.com", "https://m.facebook.com" to ".facebook.com")
         else -> listOf("https://www.instagram.com" to ".instagram.com")
       }
       for ((url, domain) in targets) {
@@ -285,7 +287,8 @@ class KeepEngineModule : Module() {
    * Per-platform, per-gear tuning.
    *
    * - YouTube throttles single long requests, so Auto and Turbo fetch in chunks.
-   * - Instagram serves DASH: video and audio as separate files, fetched in parallel.
+   * - Instagram and Facebook serve DASH: video and audio as separate files,
+   *   fetched in parallel.
    * - X serves HLS: hundreds of tiny fragments, which crawl one at a time. Auto
    *   fetches eight at once; Steady prefers X's single progressive MP4 instead.
    * - Every gear retries with exponential back-off, so a dropped connection
@@ -295,7 +298,7 @@ class KeepEngineModule : Module() {
     val gear = job.gear
     val fragments = when (gear) {
       Gear.STEADY -> 1
-      Gear.AUTO -> when (job.service) { "x" -> 8; "instagram" -> 4; else -> 4 }
+      Gear.AUTO -> when (job.service) { "x" -> 8; else -> 4 }
       Gear.TURBO -> when (job.service) { "x" -> 16; else -> 8 }
     }
     req.addOption("--concurrent-fragments", fragments)
