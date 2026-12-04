@@ -23,6 +23,11 @@ dependencies {
   implementation "io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid"
   // Notifications and the foreground service that keeps downloads running in the background.
   implementation "androidx.core:core-ktx:1.13.1"
+  // Re-encodes GIF-style clips so the phone's Gallery can play them.
+  // Same Media3 version as expo-video, which already ships the player half.
+  implementation "androidx.media3:media3-transformer:1.9.1"
+  implementation "androidx.media3:media3-effect:1.9.1"
+  implementation "androidx.media3:media3-common:1.9.1"
   // Twice-daily background check for a new version of Keep.
   implementation "androidx.work:work-runtime-ktx:2.9.1"
 }

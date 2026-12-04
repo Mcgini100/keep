@@ -188,10 +188,18 @@ class KeepEngineModule : Module() {
           val source = File(requireNotNull(parsed.path)).canonicalFile
           val library = File(context.filesDir, "Keep").canonicalFile
           require(source.parentFile == library && source.isFile && source.length() > 0) { "Video file is missing" }
+          // Files downloaded before the Gallery fix get it now, in place.
+          val file = GalleryCompat.ensure(context, source)
+          val mime = when (file.extension.lowercase()) {
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            "3gp" -> "video/3gpp"
+            else -> "video/mp4"
+          }
           val resolver = context.contentResolver
           val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, source.name)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
+            put(MediaStore.Video.Media.MIME_TYPE, mime)
             put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Keep")
             put(MediaStore.Video.Media.IS_PENDING, 1)
           }
@@ -199,10 +207,11 @@ class KeepEngineModule : Module() {
             ?: throw IllegalStateException("Could not create the Gallery video")
           val output = resolver.openOutputStream(destination, "w")
             ?: throw IllegalStateException("Could not write the Gallery video")
-          source.inputStream().use { input -> output.use { input.copyTo(it) } }
+          file.inputStream().use { input -> output.use { input.copyTo(it) } }
           val complete = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
           check(resolver.update(destination, complete, null, null) > 0) { "Could not finish saving to Gallery" }
-          promise.resolve(true)
+          // The library file may have been renamed (e.g. .webm → .mp4); tell the app.
+          promise.resolve(mapOf("uri" to "file://${file.absolutePath}", "size" to file.length().toDouble()))
         } catch (e: Throwable) {
           destination?.let { runCatching { context.contentResolver.delete(it, null, null) } }
           promise.reject("ERR_GALLERY", e.message ?: "Could not save to Gallery", e)
@@ -448,11 +457,22 @@ class KeepEngineModule : Module() {
 
     // 3. Move the finished file into the app's library folder.
     // Never select the largest file: a cookie jar or metadata file is not media.
-    val produced = outputFile.takeIf { it.isFile }?.readLines()?.lastOrNull { it.isNotBlank() }
+    var produced = outputFile.takeIf { it.isFile }?.readLines()?.lastOrNull { it.isNotBlank() }
       ?.let { File(it).canonicalFile }
       ?: throw IllegalStateException("Download completed without a final media path")
     check(produced.parentFile == jobDir.canonicalFile && produced.isFile && produced.length() > 0) {
       "Download completed without a valid media file"
+    }
+
+    // 4. GIF-style clips (and anything this phone can't decode) are re-encoded
+    // once so the Gallery can play them too, not only Keep's own player.
+    if (job.kind != "audio") {
+      emit(id, "processing", 1.0)
+      produced = try {
+        GalleryCompat.ensure(context, produced) { cancelled.contains(id) }
+      } catch (_: InterruptedException) {
+        throw YoutubeDL.CanceledException()
+      }
     }
 
     val library = File(context.filesDir, "Keep").apply { mkdirs() }
