@@ -44,3 +44,51 @@ test('does not treat profiles, other hosts or look-alikes as X posts', () => {
   assert.equal(detectPlatform('https://x.com.evil.example/a/status/1'), null);
   assert.equal(extractLinks('see netflix.com/a/status/123').length, 0);
 });
+
+test('recognizes Facebook video links in their common shapes', () => {
+  const cases = [
+    'https://www.facebook.com/watch/?v=1234567890',
+    'https://m.facebook.com/watch?v=1234567890&ref=sharing',
+    'https://www.facebook.com/NASA/videos/1234567890/',
+    'https://www.facebook.com/NASA/videos/moon-landing/1234567890/',
+    'https://www.facebook.com/reel/1234567890',
+    'https://www.facebook.com/share/v/1AbCdEfGh/',
+    'https://www.facebook.com/share/r/1AbCdEfGh/',
+    'https://fb.watch/aBcD12_-/',
+    'https://www.facebook.com/video.php?v=1234567890',
+    'https://www.facebook.com/story.php?story_fbid=1234567890&id=4',
+    'https://www.facebook.com/groups/123/permalink/1234567890/',
+    'https://web.facebook.com/NASA/posts/pfbid0abc',
+    'facebook.com/reel/1234567890',
+  ];
+  for (const input of cases) {
+    const [link] = extractLinks(input);
+    assert.equal(link?.platform, 'facebook', input);
+  }
+});
+
+test('sends every Facebook host to www.facebook.com, except fb.watch', () => {
+  for (const host of ['m.facebook.com', 'web.facebook.com', 'mbasic.facebook.com', 'facebook.com', 'fb.com']) {
+    const [link] = extractLinks(`https://${host}/reel/1234567890`);
+    assert.equal(link.url, 'https://www.facebook.com/reel/1234567890', host);
+  }
+  assert.equal(extractLinks('https://fb.watch/aBcD12_-/')[0].url, 'https://fb.watch/aBcD12_-/');
+});
+
+test('treats the same Facebook video pasted different ways as one', () => {
+  const text = [
+    'https://www.facebook.com/watch/?v=1234567890',
+    'https://m.facebook.com/watch?v=1234567890',
+    'https://www.facebook.com/NASA/videos/1234567890/',
+    'https://www.facebook.com/reel/1234567890',
+  ].join('\n');
+  assert.equal(extractLinks(text).length, 1);
+});
+
+test('does not treat Facebook profiles, the feed or look-alikes as videos', () => {
+  assert.equal(detectPlatform('https://www.facebook.com/NASA'), null);
+  assert.equal(detectPlatform('https://www.facebook.com/'), null);
+  assert.equal(detectPlatform('https://www.facebook.com/watch/'), null);
+  assert.equal(detectPlatform('https://facebook.com.evil.example/reel/123'), null);
+  assert.equal(extractLinks('see notfacebook.com/reel/123').length, 0);
+});

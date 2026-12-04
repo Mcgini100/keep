@@ -26,3 +26,8 @@ test('empty and very long errors remain readable', () => {
 test('debug command cookie options do not turn unrelated failures into login errors', () => {
   assert.equal(friendlyError("yt-dlp 2026.01.01\n[debug] Command-line config: ['--cookies', 'cookies.txt']\nERROR: unexpected failure"), 'unexpected failure');
 });
+
+test('Facebook sign-in and page changes get Facebook-specific advice', () => {
+  assert.match(friendlyError('ERROR: [facebook] 123: This video is only available for registered users.', 'facebook'), /Settings → Facebook/);
+  assert.match(friendlyError('ERROR: [facebook] 123: Cannot parse data', 'facebook'), /Update the engine/);
+});

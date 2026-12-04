@@ -29,22 +29,29 @@ const ACCOUNTS: { service: Service; label: string; detail: string; signedInDetai
     detail: 'Needed for posts from protected or sensitive-media accounts.',
     signedInDetail: 'Session saved. X may still limit downloads.',
   },
+  {
+    service: 'facebook',
+    label: 'Facebook',
+    detail: 'Needed for videos shared with friends or in private groups.',
+    signedInDetail: 'Session saved. Facebook may ask you to confirm it’s you.',
+  },
 ];
 
 export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const c = usePalette();
   const q = useQueue();
   const s = q.settings;
-  const [signedIn, setSignedIn] = useState<Record<Service, boolean>>({ youtube: false, instagram: false, x: false });
+  const [signedIn, setSignedIn] = useState<Record<Service, boolean>>({ youtube: false, instagram: false, x: false, facebook: false });
   const [sheet, setSheet] = useState<Service | null>(null);
 
   const refresh = async () => {
-    const [yt, ig, x] = await Promise.all([
+    const [yt, ig, x, fb] = await Promise.all([
       Engine.sessionCookies('youtube'),
       Engine.sessionCookies('instagram'),
       Engine.sessionCookies('x'),
+      Engine.sessionCookies('facebook'),
     ]);
-    setSignedIn({ youtube: !!yt, instagram: !!ig, x: !!x });
+    setSignedIn({ youtube: !!yt, instagram: !!ig, x: !!x, facebook: !!fb });
   };
 
   useEffect(() => {
@@ -133,7 +140,7 @@ export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose:
             ))}
           </Card>
           <Text style={[type.caption, styles.foot, { color: c.secondary }]}>
-            Optional. You sign in on the real Google, Instagram or X page; Keep never sees your password.
+            Optional. You sign in on the real Google, Instagram, X or Facebook page; Keep never sees your password.
           </Text>
 
           <SectionLabel>Behaviour</SectionLabel>
@@ -173,7 +180,7 @@ export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose:
             ) : null}
           </Card>
           <Text style={[type.caption, styles.foot, { color: c.secondary }]}>
-            Everything happens on this phone. Keep updates its engine once a day so YouTube, Instagram and X keep working.
+            Everything happens on this phone. Keep updates its engine once a day so YouTube, Instagram, X and Facebook keep working.
           </Text>
 
           <Text style={[type.caption, styles.foot, { color: c.tertiary, textAlign: 'center', marginTop: space.xxl }]}>
