@@ -34,6 +34,8 @@ The icon is a bowl holding a ball: something kept. The source is `design/keep-ic
 
 - **Paste many links at once.** Put them one per line, separate them with commas, or leave them inside a message. Duplicates and unsupported links are filtered out before you start.
 - **Concurrent queue.** Up to five downloads run side by side (three by default), started in the order you added them. Choose how many under **Settings → Downloads at once**; set it to 1 for the old one-at-a-time behaviour.
+- **Keeps going in the background.** Leave Keep and downloads carry on, with their progress in a notification. Keep holds the phone awake and Wi-Fi on only while something is downloading.
+- **Automatic gears.** Every download starts in a gear tuned for its service: YouTube in chunks to dodge throttling, Instagram's separate video and audio in parallel, X's hundreds of small fragments eight at a time. If a download crawls, Keep shifts up to Turbo; if its connection drops, it shifts down to Steady. Either way it picks up from where it stopped instead of starting over.
 - **Queue control.** Pause and resume everything, cancel any running item, move any item to the top, or remove items.
 - **Retry.** Retry one failed download, or all of them at once.
 - **Formats.** Video (MP4, H.264 for universal playback) or audio only (M4A), at Best, 1080p, 720p, 480p or 360p.

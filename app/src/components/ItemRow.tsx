@@ -1,6 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { GEAR_LABEL } from '../lib/gears';
 import { formatBytes, formatDuration, formatSpeed, relativeTime } from '../lib/format';
 import { prettyUrl } from '../lib/links';
 import type { Item } from '../lib/types';
@@ -10,11 +11,15 @@ import { IconButton, ProgressBar, Pulse, Thumb } from './ui';
 function statusLine(item: Item): string {
   switch (item.status) {
     case 'pending':
+      if (item.downshifted) return 'Connection dropped · resuming in Steady gear';
+      if (item.upshifted) return 'Slow · shifting up to Turbo';
       return `Waiting · ${item.kind === 'audio' ? 'Audio' : item.quality === 'best' ? 'Best quality' : `${item.quality}p`}`;
     case 'downloading': {
       if (item.preparing) return 'Getting ready…';
       const speed = formatSpeed(item.speed);
-      return speed ? `Downloading · ${speed}` : 'Downloading';
+      // Name the gear only when the engine has shifted out of Auto.
+      const gear = item.gear && item.gear !== 'auto' ? GEAR_LABEL[item.gear] : null;
+      return ['Downloading', speed, gear].filter(Boolean).join(' · ');
     }
     case 'processing':
       return item.kind === 'audio' ? 'Converting to audio…' : 'Finishing up…';

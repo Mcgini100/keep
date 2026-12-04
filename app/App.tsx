@@ -10,11 +10,12 @@ import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-
 
 import { extractLinks, linkKey } from './src/lib/links';
 import { QueueProvider, useQueue } from './src/lib/store';
-import { AddScreen } from './src/screens/AddScreen';
+import { ACTION_BAR_HEIGHT, AddScreen } from './src/screens/AddScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
 import { QueueScreen } from './src/screens/QueueScreen';
 import { SettingsSheet } from './src/screens/SettingsSheet';
-import { fonts, radius, space, type, usePalette } from './src/theme';
+import { useKeyboardVisible } from './src/lib/useKeyboard';
+import { DOCK_HEIGHT, dockOffset, fonts, radius, space, type, usePalette } from './src/theme';
 
 type Tab = 'add' | 'queue' | 'library';
 
@@ -24,20 +25,20 @@ const TABS: { key: Tab; label: string; icon: keyof typeof Ionicons.glyphMap; act
   { key: 'library', label: 'Library', icon: 'albums-outline', active: 'albums' },
 ];
 
-/** Dock height, shared with the clipboard offer that floats above it. */
-const DOCK_HEIGHT = 64;
-
 /** A floating ink dock. The current tab is an orange pill with its name. */
 function TabBar({ tab, onChange }: { tab: Tab; onChange: (t: Tab) => void }) {
   const c = usePalette();
   const q = useQueue();
   const insets = useSafeAreaInsets();
   const waiting = q.active.length + q.pending.length;
+  // While typing, the keyboard needs the space; the dock comes back after.
+  const keyboard = useKeyboardVisible();
+  if (keyboard) return null;
 
   return (
     <View
       pointerEvents="box-none"
-      style={[styles.dockWrap, { bottom: Math.max(insets.bottom, space.s) + space.s }]}
+      style={[styles.dockWrap, { bottom: dockOffset(insets.bottom) }]}
     >
       <View style={[styles.dock, { backgroundColor: c.dock }]} accessibilityRole="tablist">
         {TABS.map((t) => {
@@ -73,7 +74,7 @@ function TabBar({ tab, onChange }: { tab: Tab; onChange: (t: Tab) => void }) {
 }
 
 /** A quiet pill that offers a link found on the clipboard. */
-function ClipboardOffer({ onAccept }: { onAccept: (text: string) => void }) {
+function ClipboardOffer({ onAccept, raised }: { onAccept: (text: string) => void; raised?: boolean }) {
   const c = usePalette();
   const q = useQueue();
   const insets = useSafeAreaInsets();
@@ -114,7 +115,7 @@ function ClipboardOffer({ onAccept }: { onAccept: (text: string) => void }) {
       style={[
         styles.offer,
         {
-          bottom: Math.max(insets.bottom, space.s) + space.s + DOCK_HEIGHT + space.m,
+          bottom: dockOffset(insets.bottom) + DOCK_HEIGHT + space.m + (raised ? ACTION_BAR_HEIGHT : 0),
           backgroundColor: c.surfaceRaised,
           borderColor: c.hairline,
           opacity: y,
@@ -164,6 +165,7 @@ function Shell() {
         {tab === 'library' && <LibraryScreen />}
       </SafeAreaView>
       <ClipboardOffer
+        raised={tab === 'add'}
         onAccept={(text) => {
           setDraft((d) => (d ? `${d.trimEnd()}\n${text}` : text));
           setTab('add');

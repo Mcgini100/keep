@@ -1,4 +1,5 @@
 import type { Platform } from './links';
+import type { Gear } from './gears';
 
 export type Kind = 'video' | 'audio';
 export type Quality = 'best' | '1080' | '720' | '480' | '360';
@@ -30,6 +31,14 @@ export type Item = {
   localUri?: string | null;
   size?: number | null;
   savedToPhotos?: boolean;
+  /** The gear the engine chose for this item (Auto unless it shifted). */
+  gear?: Gear | null;
+  /** Shifted up to Turbo because it was crawling. */
+  upshifted?: boolean;
+  /** Shifted down to Steady after a connection dropped. */
+  downshifted?: boolean;
+  /** Set once an attempt has begun; later attempts resume its partial files. */
+  started?: boolean;
   addedAt: number;
   finishedAt?: number;
 };

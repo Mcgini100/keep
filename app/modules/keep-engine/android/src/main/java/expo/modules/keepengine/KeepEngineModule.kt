@@ -63,6 +63,7 @@ class KeepEngineModule : Module() {
       control.execute {
         try {
           ensureReady()
+          try { sweepStaleJobs() } catch (_: Exception) {}
           promise.resolve(mapOf("version" to YoutubeDL.version(context)))
         } catch (e: Throwable) {
           promise.reject("ERR_PREPARE", startupError(e), e)
@@ -88,12 +89,29 @@ class KeepEngineModule : Module() {
       }
     }
 
-    AsyncFunction("download") { id: String, url: String, kind: String, quality: String, cookies: String?, cookieDomain: String?, promise: Promise ->
+    // Options travel as one map so new settings don't change the call shape:
+    // kind, quality, cookies, cookieDomain, service, gear, fresh.
+    AsyncFunction("download") { id: String, url: String, options: Map<String, Any?>, promise: Promise ->
+      val job = DownloadJob(
+        id = id,
+        url = url,
+        kind = options["kind"] as? String ?: "video",
+        quality = options["quality"] as? String ?: "best",
+        cookies = options["cookies"] as? String,
+        cookieDomain = options["cookieDomain"] as? String ?: ".youtube.com",
+        service = options["service"] as? String ?: "youtube",
+        gear = Gear.from(options["gear"] as? String),
+        fresh = options["fresh"] as? Boolean ?: true
+      )
       cancelled.remove(id)
+      val ctx = context
+      KeepDownloadService.jobStarted(ctx, id)
       downloads.execute {
+        var succeeded = false
         try {
           if (cancelled.contains(id)) throw YoutubeDL.CanceledException()
-          val result = engineLock.read { runDownload(id, url, kind, quality, cookies, cookieDomain ?: ".youtube.com") }
+          val result = engineLock.read { runDownload(job) }
+          succeeded = true
           promise.resolve(result)
         } catch (e: Throwable) {
           if (cancelled.remove(id) || e is YoutubeDL.CanceledException) {
@@ -102,7 +120,10 @@ class KeepEngineModule : Module() {
             promise.reject("ERR_DOWNLOAD", cleanError(e), e)
           }
         } finally {
-          File(context.cacheDir, "keep-jobs/$id").deleteRecursively()
+          KeepDownloadService.jobEnded(id)
+          // Keep partial files after a failure or a gear change so the next
+          // attempt resumes instead of starting over. Stale jobs are swept at startup.
+          if (succeeded) File(ctx.cacheDir, "keep-jobs/$id").deleteRecursively()
         }
       }
     }
@@ -203,13 +224,49 @@ class KeepEngineModule : Module() {
   }
 
   private fun emit(id: String, phase: String, progress: Double, speed: Double? = null, eta: Long? = null) {
+    KeepDownloadService.jobProgress(id, progress)
     sendEvent(
       "onProgress",
       mapOf("id" to id, "phase" to phase, "progress" to progress, "speed" to speed, "eta" to eta)
     )
   }
 
-  private fun baseRequest(url: String?, kind: String, quality: String, cookieFile: File?): YoutubeDLRequest {
+  private data class DownloadJob(
+    val id: String,
+    val url: String,
+    val kind: String,
+    val quality: String,
+    val cookies: String?,
+    val cookieDomain: String,
+    val service: String,
+    val gear: Gear,
+    val fresh: Boolean
+  )
+
+  /**
+   * How hard the engine pushes. Each platform gets its own tuning in [tune].
+   * The app shifts automatically: every download starts in Auto, moves up to
+   * Turbo if it crawls, and down to Steady if its connection drops. Each shift
+   * resumes the partial files rather than starting over.
+   */
+  enum class Gear {
+    /** One connection, patient retries, simple progressive files. For bad networks. */
+    STEADY,
+    /** Tuned per platform. */
+    AUTO,
+    /** Many parallel connections. Fastest on good networks; may be throttled. */
+    TURBO;
+
+    companion object {
+      fun from(value: String?): Gear = when (value) {
+        "steady" -> STEADY
+        "turbo" -> TURBO
+        else -> AUTO
+      }
+    }
+  }
+
+  private fun baseRequest(url: String?, job: DownloadJob, cookieFile: File?): YoutubeDLRequest {
     val req = if (url == null) YoutubeDLRequest(emptyList<String>()) else YoutubeDLRequest(url)
     req.addOption("--ignore-config")
     req.addOption("--verbose")
@@ -218,44 +275,70 @@ class KeepEngineModule : Module() {
     req.addOption("--cache-dir", File(context.cacheDir, "keep-engine-cache").absolutePath)
     req.addOption("--no-playlist")
     req.addOption("--no-mtime")
-    req.addOption("--socket-timeout", 30)
-    req.addOption("--retries", 5)
-    req.addOption("--fragment-retries", 5)
     req.addOption("--remote-components", "ejs:github")
     if (cookieFile != null) req.addOption("--cookies", cookieFile.absolutePath)
-
-    if (kind == "audio") {
-      req.addOption("-f", "ba/b")
-      req.addOption("-S", "acodec:m4a")
-    } else {
-      // H.264 + AAC plays everywhere on Android; resolution is the cap the user picked.
-      req.addOption("-f", "bv*+ba/b")
-      val res = if (quality == "best") "" else ",res:$quality"
-      req.addOption("-S", "vcodec:h264$res,acodec:m4a")
-    }
+    tune(req, job)
     return req
   }
 
-  private fun runDownload(
-    id: String,
-    url: String,
-    kind: String,
-    quality: String,
-    cookies: String?,
-    cookieDomain: String
-  ): Map<String, Any?> {
+  /**
+   * Per-platform, per-gear tuning.
+   *
+   * - YouTube throttles single long requests, so Auto and Turbo fetch in chunks.
+   * - Instagram serves DASH: video and audio as separate files, fetched in parallel.
+   * - X serves HLS: hundreds of tiny fragments, which crawl one at a time. Auto
+   *   fetches eight at once; Steady prefers X's single progressive MP4 instead.
+   * - Every gear retries with exponential back-off, so a dropped connection
+   *   resumes rather than ending the download.
+   */
+  private fun tune(req: YoutubeDLRequest, job: DownloadJob) {
+    val gear = job.gear
+    val fragments = when (gear) {
+      Gear.STEADY -> 1
+      Gear.AUTO -> when (job.service) { "x" -> 8; "instagram" -> 4; else -> 4 }
+      Gear.TURBO -> when (job.service) { "x" -> 16; else -> 8 }
+    }
+    req.addOption("--concurrent-fragments", fragments)
+    req.addOption("--socket-timeout", if (gear == Gear.STEADY) 60 else 30)
+    req.addOption("--retries", if (gear == Gear.STEADY) 25 else 10)
+    req.addOption("--fragment-retries", if (gear == Gear.STEADY) 25 else 10)
+    req.addOption("--extractor-retries", 3)
+    req.addCommands(listOf("--retry-sleep", "http:exp=1:20", "--retry-sleep", "fragment:exp=1:20"))
+    if (job.service == "youtube" && gear != Gear.STEADY) {
+      req.addOption("--http-chunk-size", if (gear == Gear.TURBO) "20M" else "10M")
+    }
+
+    // Steady prefers plain HTTPS files over fragmented streams: fewer requests,
+    // fewer chances to fail.
+    val proto = if (gear == Gear.STEADY) "proto," else ""
+    if (job.kind == "audio") {
+      req.addOption("-f", "ba/b")
+      req.addOption("-S", "${proto}acodec:m4a")
+    } else {
+      // H.264 + AAC plays everywhere on Android; resolution is the cap the user picked.
+      req.addOption("-f", "bv*+ba/b")
+      val res = if (job.quality == "best") "" else ",res:${job.quality}"
+      req.addOption("-S", "${proto}vcodec:h264$res,acodec:m4a")
+    }
+  }
+
+  private fun runDownload(job: DownloadJob): Map<String, Any?> {
+    val id = job.id
     emit(id, "preparing", 0.0)
     ensureReady()
 
     val jobDir = File(context.cacheDir, "keep-jobs/$id").apply {
-      deleteRecursively()
+      // A first attempt starts clean; a retry or gear change keeps the partial
+      // files so yt-dlp resumes them.
+      if (job.fresh) deleteRecursively()
       mkdirs()
+      listFiles()?.filter { it.name == "info.json" || it.name == "output-path.txt" }?.forEach { it.delete() }
     }
-    val cookieFile = cookies?.let { writeCookieFile(jobDir, it, cookieDomain) }
+    val cookieFile = job.cookies?.let { writeCookieFile(jobDir, it, job.cookieDomain) }
 
     // 1. Metadata — gives the UI a title and thumbnail straight away, and tells us
     //    how many streams (video + audio) will be fetched so progress is honest.
-    val infoReq = baseRequest(url, kind, quality, cookieFile).addOption("--dump-json")
+    val infoReq = baseRequest(job.url, job, cookieFile).addOption("--dump-json")
     val infoOut = YoutubeDL.execute(infoReq, id, false, null).out
     if (cancelled.contains(id)) throw YoutubeDL.CanceledException()
     val info = infoOut.lineSequence().firstOrNull { it.trimStart().startsWith("{") }?.let { JSONObject(it) }
@@ -267,6 +350,7 @@ class KeepEngineModule : Module() {
       "uploader" to (info?.optStringOrNull("uploader") ?: info?.optStringOrNull("channel")),
       "duration" to info?.optDouble("duration")?.takeUnless { it.isNaN() }
     )
+    KeepDownloadService.jobProgress(id, 0.0, meta["title"] as? String)
     sendEvent("onProgress", mapOf("id" to id, "phase" to "downloading", "progress" to 0.0) + meta)
 
     // 2. Download.
@@ -274,12 +358,12 @@ class KeepEngineModule : Module() {
     // Extracting again doubles requests and repeats YouTube's JS challenges.
     val infoFile = File(jobDir, "info.json").apply { writeText(info.toString()) }
     val outputFile = File(jobDir, "output-path.txt")
-    val req = baseRequest(null, kind, quality, cookieFile)
+    val req = baseRequest(null, job, cookieFile)
     req.addOption("--load-info-json", infoFile.absolutePath)
     req.addCommands(listOf("--print-to-file", "after_move:filepath", outputFile.absolutePath))
     req.addOption("--restrict-filenames")
     req.addOption("-o", "${jobDir.absolutePath}/%(title).80B [%(id)s].%(ext)s")
-    if (kind == "audio") {
+    if (job.kind == "audio") {
       req.addOption("-x")
       req.addOption("--audio-format", "m4a")
       req.addOption("--embed-metadata")
@@ -401,6 +485,14 @@ class KeepEngineModule : Module() {
       .replace(Regex("https?://[^\\s]+"), "[URL removed]")
       .replace(Regex("(?i)(sessionid|sapisid|__secure-[^=\\s]+|po_token)=([^\\s;]+)"), "$1=[redacted]")
     return "yt-dlp ${runCatching { YoutubeDL.version(context) }.getOrNull() ?: "unknown"}\n" + safe.takeLast(12000)
+  }
+
+  /** Removes partial downloads nobody came back for. */
+  private fun sweepStaleJobs() {
+    val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+    File(context.cacheDir, "keep-jobs").listFiles()?.forEach { dir ->
+      if (dir.lastModified() < cutoff) dir.deleteRecursively()
+    }
   }
 
   companion object {

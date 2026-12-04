@@ -7,6 +7,7 @@ import { Platform as RNPlatform } from 'react-native';
 
 import { Engine, engineAvailable } from '../../modules/keep-engine';
 import { friendlyError } from './errors';
+import { Gear, isTransientError, shouldUpshift, SpeedSample } from './gears';
 import type { ParsedLink } from './links';
 import { clampConcurrency, DEFAULT_CONCURRENCY, nextToStart } from './scheduler';
 import { ACTIVE, EngineState, Item, Kind, Quality, Settings } from './types';
@@ -67,6 +68,9 @@ const reset = (it: Item): Item => ({
   errorDetail: null,
   speed: null,
   preparing: false,
+  gear: null,
+  upshifted: false,
+  downshifted: false,
 });
 
 function reducer(state: State, action: Action): State {
@@ -176,6 +180,8 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
   // Ids of the downloads running right now. A ref, so the scheduler sees
   // changes immediately rather than on the next render.
   const running = useRef<Set<string>>(new Set());
+  // Recent speed readings per running download, for automatic gear shifts.
+  const speeds = useRef(new Map<string, SpeedSample[]>());
 
   // ---- persistence -------------------------------------------------------- //
   useEffect(() => {
@@ -193,7 +199,10 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
             paused: saved.paused ?? false,
             settings: (() => {
               const settings = { ...defaultSettings, ...(saved.settings ?? {}) };
-              return { ...settings, concurrency: clampConcurrency(settings.concurrency) };
+              return {
+                ...settings,
+                concurrency: clampConcurrency(settings.concurrency),
+              };
             })(),
           },
         });
@@ -274,10 +283,20 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
     async (item: Item) => {
       running.current.add(item.id);
       const patch = (p: Partial<Item>) => dispatch({ type: 'patch', id: item.id, patch: p });
-      patch({ status: 'downloading', progress: 0, error: null, preparing: true });
+      const gear: Gear = item.gear ?? 'auto';
+      speeds.current.delete(item.id);
+      // A first attempt starts clean; any later one resumes the partial files.
+      const fresh = !item.started;
+      patch({ status: 'downloading', progress: 0, error: null, preparing: true, started: true });
 
       try {
-        const res = await Engine.download(item.id, item.url, item.kind, item.quality, item.platform);
+        const res = await Engine.download(item.id, item.url, {
+          kind: item.kind,
+          quality: item.quality,
+          service: item.platform,
+          gear,
+          fresh,
+        });
 
         // Still wanted? (It may have been cancelled in the last instant.)
         const now = stateRef.current.items.find((i) => i.id === item.id);
@@ -312,7 +331,15 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
         tap('success');
       } catch (e) {
         const err = e as Error & { code?: string };
-        if (err.code === 'ERR_CANCELLED') return; // cancel / pause already set the status
+        if (err.code === 'ERR_CANCELLED') return; // cancel / pause / gear change already set the status
+
+        // A dropped connection is not a broken link. Shift down to Steady once and
+        // carry on from where it stopped, instead of failing the download.
+        const now = stateRef.current.items.find((i) => i.id === item.id);
+        if (now && ACTIVE.includes(now.status) && !now.downshifted && gear !== 'steady' && isTransientError(err.message)) {
+          patch({ status: 'pending', progress: 0, speed: null, preparing: false, gear: 'steady', downshifted: true });
+          return;
+        }
         dispatch({
           type: 'progress',
           id: item.id,
@@ -365,6 +392,36 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
     if (!item.localUri || item.kind !== 'video') throw new Error('Video file is unavailable.');
     if (!await saveToPhotos(item.localUri)) throw new Error('Gallery access was not granted.');
     dispatch({ type: 'patch', id: item.id, patch: { savedToPhotos: true } });
+  }, []);
+
+  // ---- automatic gear shifting ------------------------------------------ //
+  // Shifting down happens in process() when a connection drops. Shifting up
+  // happens here: a download that crawls in Auto restarts in Turbo, resuming
+  // its partial file. Each item shifts up at most once, so it never oscillates.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      for (const it of stateRef.current.items) {
+        if (it.status !== 'downloading' || it.preparing || !running.current.has(it.id)) {
+          speeds.current.delete(it.id);
+          continue;
+        }
+        const samples = speeds.current.get(it.id) ?? [];
+        samples.push({ at: now, speed: it.speed });
+        while (samples.length > 40) samples.shift();
+        speeds.current.set(it.id, samples);
+        if (shouldUpshift(it.gear ?? 'auto', !!it.upshifted || !!it.downshifted, it.progress, samples, now)) {
+          speeds.current.delete(it.id);
+          dispatch({
+            type: 'patch',
+            id: it.id,
+            patch: { gear: 'turbo', upshifted: true, status: 'pending', progress: 0, speed: null, preparing: false },
+          });
+          Engine.cancel(it.id);
+        }
+      }
+    }, 2_000);
+    return () => clearInterval(timer);
   }, []);
 
   const cancel = useCallback((id: string) => {

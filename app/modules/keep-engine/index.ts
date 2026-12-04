@@ -25,19 +25,26 @@ export type DownloadResult = {
 
 export type Service = 'youtube' | 'instagram' | 'x';
 
+/** How hard the engine pushes. Chosen automatically; see src/lib/gears.ts. */
+export type Gear = 'steady' | 'auto' | 'turbo';
+
+type NativeDownloadOptions = {
+  kind: string;
+  quality: string;
+  cookies: string | null;
+  cookieDomain: string;
+  service: Service;
+  gear: Gear;
+  /** False to resume the partial files of an earlier attempt. */
+  fresh: boolean;
+};
+
 const COOKIE_DOMAIN: Record<Service, string> = { youtube: '.youtube.com', instagram: '.instagram.com', x: '.x.com' };
 
 type NativeEngine = {
   prepare(): Promise<{ version: string | null }>;
   update(): Promise<{ updated: boolean; version: string | null }>;
-  download(
-    id: string,
-    url: string,
-    kind: string,
-    quality: string,
-    cookies: string | null,
-    cookieDomain: string | null,
-  ): Promise<DownloadResult>;
+  download(id: string, url: string, options: NativeDownloadOptions): Promise<DownloadResult>;
   cancel(id: string): boolean;
   saveToGallery(uri: string): Promise<boolean>;
   sessionCookies(service: Service): Promise<string | null>;
@@ -59,9 +66,13 @@ export const Engine = {
   prepare: () => engine().prepare(),
   update: () => engine().update(),
   /** Downloads one link, using the signed-in session for that service if there is one. */
-  download: async (id: string, url: string, kind: string, quality: string, service: Service) => {
-    const cookies = await Engine.sessionCookies(service);
-    return engine().download(id, url, kind, quality, cookies, COOKIE_DOMAIN[service]);
+  download: async (
+    id: string,
+    url: string,
+    opts: { kind: string; quality: string; service: Service; gear: Gear; fresh: boolean },
+  ) => {
+    const cookies = await Engine.sessionCookies(opts.service);
+    return engine().download(id, url, { ...opts, cookies, cookieDomain: COOKIE_DOMAIN[opts.service] });
   },
   saveToGallery: (uri: string) => engine().saveToGallery(uri),
   cancel: (id: string) => (native ? native.cancel(id) : false),

@@ -66,6 +66,12 @@ export const radius = { s: 6, m: 12, l: 18, pill: 999 } as const;
 
 /** Room for the floating dock at the bottom of every scrolling screen. */
 export const DOCK_CLEARANCE = 128;
+export const DOCK_HEIGHT = 64;
+
+/** Distance from the bottom of the screen to the floating dock. */
+export function dockOffset(bottomInset: number): number {
+  return Math.max(bottomInset, space.s) + space.s;
+}
 
 export const fonts = {
   display: 'InstrumentSerif_400Regular',
