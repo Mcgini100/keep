@@ -8,7 +8,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Animated, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Engine } from './modules/keep-engine';
 import { extractLinks, linkKey } from './src/lib/links';
+import { ensureDownloadNotifications } from './src/lib/notifications';
 import { QueueProvider, useQueue } from './src/lib/store';
 import { UpdateProvider } from './src/lib/updates';
 import { UpdateSheet } from './src/components/UpdateSheet';
@@ -151,6 +153,35 @@ function Shell() {
   const [tab, setTab] = useState<Tab>('add');
   const [settings, setSettings] = useState(false);
   const [draft, setDraft] = useState('');
+  const q = useQueue();
+  const queue = useRef(q);
+  queue.current = q;
+
+  // Links shared from another app's Share menu. With "start straight away" on
+  // they join the queue at once; anything that needs a choice lands on Add.
+  useEffect(() => {
+    if (!q.hydrated) return;
+    const take = () => {
+      const text = Engine.takeSharedText();
+      if (!text) return;
+      setSettings(false);
+      const { settings: prefs, enqueue, tap } = queue.current;
+      const links = extractLinks(text);
+      const videos = links.filter((l) => l.platform);
+      if (prefs.shareStarts && videos.length > 0 && !links.some((l) => l.playlist)) {
+        enqueue(videos, prefs.kind, prefs.quality);
+        tap('success');
+        void ensureDownloadNotifications();
+        setTab('queue');
+        return;
+      }
+      setDraft((d) => (d ? `${d.trimEnd()}\n${text}` : text));
+      setTab('add');
+    };
+    take();
+    const sub = Engine.onShare(take);
+    return () => sub?.remove();
+  }, [q.hydrated]);
 
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>

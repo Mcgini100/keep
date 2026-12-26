@@ -92,3 +92,22 @@ test('does not treat Facebook profiles, the feed or look-alikes as videos', () =
   assert.equal(detectPlatform('https://facebook.com.evil.example/reel/123'), null);
   assert.equal(extractLinks('see notfacebook.com/reel/123').length, 0);
 });
+test('recognizes TikTok videos and short links, not profiles or photo posts', () => {
+  const p = (u) => extractLinks(u)[0];
+  assert.deepEqual(p('https://m.tiktok.com/@some.one/video/7123456789012345678?lang=en'), { url: 'https://www.tiktok.com/@some.one/video/7123456789012345678?lang=en', platform: 'tiktok' });
+  assert.equal(p('Watch vm.tiktok.com/ZMabc123/ now').platform, 'tiktok');
+  assert.equal(p('https://www.tiktok.com/t/ZTabc123/').platform, 'tiktok');
+  assert.equal(p('https://www.tiktok.com/@some.one').platform, null);
+  assert.equal(p('https://www.tiktok.com/@some.one/photo/7123456789012345678').platform, null);
+  assert.equal(p('https://tiktok.com.evil.example/@a/video/1').platform, null);
+  assert.equal(extractLinks('https://vm.tiktok.com/ZMabc123/ https://vm.tiktok.com/ZMABC123/').length, 2);
+});
+test('a playlist link is a playlist; a video opened from one is still a video', () => {
+  const [list] = extractLinks('https://www.youtube.com/playlist?list=PLabcdefghijk');
+  assert.equal(list.playlist, true);
+  assert.equal(list.platform, null);
+  const [video] = extractLinks('https://www.youtube.com/watch?v=abcdefghijk&list=PLabcdefghijk');
+  assert.equal(video.platform, 'youtube');
+  assert.equal(video.playlist, undefined);
+  assert.equal(extractLinks('https://youtube.com/playlist?list=PLaaaaaaaaaaa https://youtube.com/playlist?list=PLbbbbbbbbbbb').length, 2);
+});

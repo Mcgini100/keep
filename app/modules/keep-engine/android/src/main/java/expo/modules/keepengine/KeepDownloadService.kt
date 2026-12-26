@@ -47,6 +47,10 @@ class KeepDownloadService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // A button on the notification. The app owns the queue, so it does the work.
+    if (intent?.action == ACTION_PAUSE || intent?.action == ACTION_CANCEL) {
+      onAction?.invoke(if (intent.action == ACTION_PAUSE) "pause" else "cancel")
+    }
     val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
     try {
       ServiceCompat.startForeground(this, NOTIFICATION_ID, build(this), type)
@@ -79,8 +83,10 @@ class KeepDownloadService : Service() {
       acquire(6 * 60 * 60 * 1000L)
     }
     val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    // Low-latency mode only works with the app on screen, so use high-performance
+    // mode while Android still offers it. From Android 14 both mean the same.
     @Suppress("DEPRECATION")
-    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+    val mode = if (Build.VERSION.SDK_INT >= 34) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
     wifiLock = wifi?.createWifiLock(mode, "Keep:downloads")?.apply {
       setReferenceCounted(false)
       try { acquire() } catch (_: Exception) {}
@@ -99,8 +105,15 @@ class KeepDownloadService : Service() {
   companion object {
     private const val CHANNEL_ID = "keep-downloads"
     private const val NOTIFICATION_ID = 4107
+    private const val FINISHED_CHANNEL_ID = "keep-finished"
+    private const val FINISHED_ID = 4109
+    private const val ACTION_PAUSE = "expo.modules.keepengine.PAUSE"
+    private const val ACTION_CANCEL = "expo.modules.keepengine.CANCEL"
     private const val GRACE_MS = 8_000L
     private const val REFRESH_MS = 1_000L
+
+    /** Set by the engine module: receives "pause" or "cancel". */
+    @Volatile var onAction: ((String) -> Unit)? = null
 
     private val jobs = ConcurrentHashMap<String, Job>()
     private val main = Handler(Looper.getMainLooper())
@@ -159,6 +172,42 @@ class KeepDownloadService : Service() {
       }
     }
 
+    fun notifyFinished(context: Context, title: String, text: String) {
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        manager.createNotificationChannel(
+          NotificationChannel(FINISHED_CHANNEL_ID, "Finished downloads", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "Tells you when everything in the queue is done"
+          }
+        )
+      }
+      val notification = NotificationCompat.Builder(context, FINISHED_CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.stat_sys_download_done)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setAutoCancel(true)
+        .setContentIntent(launchIntent(context))
+        .build()
+      try {
+        manager.notify(FINISHED_ID, notification)
+      } catch (_: Exception) {
+        // Notifications denied.
+      }
+    }
+
+    private fun launchIntent(context: Context): PendingIntent? =
+      context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+        PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+      }
+
+    private fun actionIntent(context: Context, action: String): PendingIntent =
+      PendingIntent.getService(
+        context,
+        0,
+        Intent(context, KeepDownloadService::class.java).setAction(action),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+      )
+
     private fun ensureChannel(context: Context) {
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -181,9 +230,6 @@ class KeepDownloadService : Service() {
       }
       val avg = if (count == 0) 1.0 else snapshot.sumOf { it.progress } / count
       val pct = (avg * 100).roundToInt().coerceIn(0, 100)
-      val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
-        PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-      }
       return NotificationCompat.Builder(context, CHANNEL_ID)
         .setSmallIcon(android.R.drawable.stat_sys_download)
         .setContentTitle(title)
@@ -194,7 +240,13 @@ class KeepDownloadService : Service() {
         .setSilent(true)
         .setCategory(NotificationCompat.CATEGORY_PROGRESS)
         .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-        .setContentIntent(launch)
+        .setContentIntent(launchIntent(context))
+        .apply {
+          if (count > 0) {
+            addAction(0, "Pause", actionIntent(context, ACTION_PAUSE))
+            addAction(0, if (count == 1) "Cancel" else "Cancel $count", actionIntent(context, ACTION_CANCEL))
+          }
+        }
         .build()
     }
   }

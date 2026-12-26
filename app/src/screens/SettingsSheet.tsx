@@ -1,11 +1,12 @@
 import * as Clipboard from 'expo-clipboard';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Engine, engineAvailable, type Service } from '../../modules/keep-engine';
 import { Card, Hairline, Row, Segmented, SectionLabel, TextButton, ToggleRow } from '../components/ui';
-import { useQueue } from '../lib/store';
+import { formatBytes } from '../lib/format';
+import { canShareStorage, useQueue } from '../lib/store';
 import { useUpdates } from '../lib/updates';
 import type { Kind, Quality } from '../lib/types';
 import { space, type, usePalette } from '../theme';
@@ -69,6 +70,28 @@ export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose:
   useEffect(() => {
     if (visible) refresh().catch(() => {});
   }, [visible]);
+
+  const [moving, setMoving] = useState<'move' | 'export' | 'import' | null>(null);
+  const run = async (what: 'move' | 'export' | 'import') => {
+    setMoving(what);
+    try {
+      if (what === 'move') {
+        const { moved, failed } = await q.moveOut();
+        Alert.alert('Library moved', `${moved} ${moved === 1 ? 'file is' : 'files are'} now in your Gallery or Music.${failed ? ` ${failed} couldn’t be moved and stay inside Keep.` : ''}`);
+      } else if (what === 'export') {
+        const { count, failed } = await q.exportLibrary();
+        if (count === 0) Alert.alert('Nothing to back up', failed ? 'Your files couldn’t be copied to the Gallery or Music.' : 'Your library is empty.');
+        else Alert.alert(failed ? 'Partly backed up' : 'Library backed up', `${count} ${count === 1 ? 'file is' : 'files are'} in your Gallery or Music, and the list is in Downloads as keep-library.json.${failed ? ` ${failed} couldn’t be copied and would be lost if you uninstall Keep.` : ''}`);
+      } else {
+        const res = await q.importLibrary();
+        if (res) Alert.alert('Library restored', `${res.restored} ${res.restored === 1 ? 'file' : 'files'} restored.${res.missing ? ` ${res.missing} couldn’t be found on this phone.` : ''}`);
+      }
+    } catch (error) {
+      Alert.alert('That didn’t work', (error as Error).message || 'Please try again.');
+    } finally {
+      setMoving(null);
+    }
+  };
 
   const e = q.engine;
   const busy = e.status === 'starting' || e.status === 'updating';
@@ -158,10 +181,31 @@ export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose:
           <SectionLabel>Behaviour</SectionLabel>
           <Card>
             <ToggleRow
-              label="Save videos to Gallery"
-              detail="Into an album called “Keep”."
-              value={s.saveToPhotos}
-              onChange={(v) => q.updateSettings({ saveToPhotos: v })}
+              label="Only on Wi-Fi"
+              detail="Downloads wait instead of using mobile data. They carry on when Wi-Fi is back and Keep is open."
+              value={s.wifiOnly}
+              onChange={(v) => q.updateSettings({ wifiOnly: v })}
+            />
+            <Hairline />
+            <ToggleRow
+              label="Start shared links straight away"
+              detail="When you pick Keep in another app’s Share menu. Off: they wait on the Add screen."
+              value={s.shareStarts}
+              onChange={(v) => q.updateSettings({ shareStarts: v })}
+            />
+            <Hairline />
+            <ToggleRow
+              label="Tell me when downloads finish"
+              detail="A notification when the queue is done and Keep isn’t open."
+              value={s.finishedAlerts}
+              onChange={(v) => q.updateSettings({ finishedAlerts: v })}
+            />
+            <Hairline />
+            <ToggleRow
+              label="Include subtitles"
+              detail="Adds English and your phone’s language when the video comes with them. Not automatic captions."
+              value={s.subtitles}
+              onChange={(v) => q.updateSettings({ subtitles: v })}
             />
             <Hairline />
             <ToggleRow
@@ -172,6 +216,62 @@ export function SettingsSheet({ visible, onClose }: { visible: boolean; onClose:
             />
             <Hairline />
             <ToggleRow label="Haptics" value={s.haptics} onChange={(v) => q.updateSettings({ haptics: v })} />
+          </Card>
+
+          <SectionLabel>Storage</SectionLabel>
+          <Card>
+            <ToggleRow
+              label="Save videos to Gallery"
+              detail="Into an album called “Keep”."
+              value={s.saveToPhotos}
+              onChange={(v) => q.updateSettings({ saveToPhotos: v })}
+            />
+            {canShareStorage && (
+              <>
+                <Hairline />
+                <ToggleRow
+                  label="Save audio to Music"
+                  detail="Into a folder called “Keep”, where music apps can find it."
+                  value={s.saveToMusic}
+                  onChange={(v) => q.updateSettings({ saveToMusic: v })}
+                />
+                <Hairline />
+                <ToggleRow
+                  label="Keep one copy only"
+                  detail="Files saved to the Gallery or Music aren’t stored a second time inside Keep. Deleting one there removes it for good."
+                  value={s.singleCopy}
+                  onChange={(v) => q.updateSettings({ singleCopy: v })}
+                />
+                {q.insideBytes > 0 && (
+                  <>
+                    <Hairline />
+                    <Row label="Move library out of Keep" detail={`${formatBytes(q.insideBytes)} is stored inside Keep. Moving it to the Gallery and Music removes any duplicates.`}>
+                      {moving === 'move' ? (
+                        <ActivityIndicator color={c.secondary} />
+                      ) : (
+                        <TextButton label="Move" onPress={() => void run('move')} disabled={!!moving} />
+                      )}
+                    </Row>
+                  </>
+                )}
+                <Hairline />
+                <Row label="Back up library" detail="Before reinstalling Keep: copies every file to the Gallery and Music, and saves the list to Downloads.">
+                  {moving === 'export' ? (
+                    <ActivityIndicator color={c.secondary} />
+                  ) : (
+                    <TextButton label="Back up" onPress={() => void run('export')} disabled={!!moving} />
+                  )}
+                </Row>
+                <Hairline />
+                <Row label="Restore library" detail="Choose the keep-library.json file from Downloads.">
+                  {moving === 'import' ? (
+                    <ActivityIndicator color={c.secondary} />
+                  ) : (
+                    <TextButton label="Restore" onPress={() => void run('import')} disabled={!!moving} />
+                  )}
+                </Row>
+              </>
+            )}
           </Card>
 
           <SectionLabel>Engine</SectionLabel>

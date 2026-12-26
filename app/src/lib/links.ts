@@ -1,8 +1,11 @@
-export type Platform = 'youtube' | 'instagram' | 'x' | 'facebook';
+export type Platform = 'youtube' | 'instagram' | 'x' | 'facebook' | 'tiktok';
 
 export type ParsedLink = {
   url: string;
   platform: Platform | null;
+  /** A whole YouTube playlist: not a download itself, but a list to add from. */
+  playlist?: boolean;
+  title?: string | null;
 };
 
 const YT_HOSTS = new Set([
@@ -46,10 +49,15 @@ const FB_PATH =
 const FB_QUERY_PATH = /^\/(?:watch(?:\/live)?\/?|video\.php|story\.php|permalink\.php)$/i;
 const FB_QUERY = /[?&](?:v|story_fbid)=\d+/i;
 
+const TT_HOSTS = new Set(['tiktok.com', 'www.tiktok.com', 'm.tiktok.com']);
+const TT_SHORT_HOSTS = new Set(['vm.tiktok.com', 'vt.tiktok.com']);
+// Photo slideshows (/photo/<id>) hold no video.
+const TT_PATH = /^\/(?:@[\w.-]*\/video\/\d+|t\/\w+)/i;
+
 // Anything that looks like a link, with or without a scheme.
 // The lookbehind stops "netflix.com/…" from being read as "x.com/…".
 const URL_PATTERN =
-  /(?<![\w.-])(?:https?:\/\/)?(?:www\.|m\.|music\.|mobile\.|web\.|mbasic\.|touch\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com|instagram\.com|instagr\.am|twitter\.com|x\.com|facebook\.com|fb\.watch|fb\.com)\/[^\s<>"'，、]+|https?:\/\/[^\s<>"']+/gi;
+  /(?<![\w.-])(?:https?:\/\/)?(?:www\.|m\.|music\.|mobile\.|web\.|mbasic\.|touch\.|vm\.|vt\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com|instagram\.com|instagr\.am|twitter\.com|x\.com|facebook\.com|fb\.watch|fb\.com|tiktok\.com)\/[^\s<>"'，、]+|https?:\/\/[^\s<>"']+/gi;
 
 function hostAndPath(url: string): { host: string; path: string } | null {
   const m = /^https?:\/\/([^/?#]+)([^?#]*)/i.exec(url);
@@ -73,7 +81,15 @@ export function detectPlatform(url: string): Platform | null {
     if (FB_QUERY_PATH.test(hp.path) && FB_QUERY.test(url)) return 'facebook';
     return null;
   }
+  if (TT_SHORT_HOSTS.has(hp.host)) return hp.path.length > 1 ? 'tiktok' : null;
+  if (TT_HOSTS.has(hp.host)) return TT_PATH.test(hp.path) ? 'tiktok' : null;
   return null;
+}
+
+/** youtube.com/playlist?list=…; a video opened from a playlist is still one video. */
+export function isPlaylist(url: string): boolean {
+  const hp = hostAndPath(url);
+  return !!hp && YT_HOSTS.has(hp.host) && /^\/playlist\/?$/.test(hp.path) && /[?&]list=[\w-]+/.test(url);
 }
 
 function clean(raw: string): string {
@@ -89,11 +105,15 @@ function clean(raw: string): string {
     /^https?:\/\/(?:(?:www|m|web|mbasic|touch)\.)?(?:facebook|fb)\.com(?=\/|[?#]|$)/i,
     'https://www.facebook.com',
   );
+  // yt-dlp only knows TikTok's www host.
+  url = url.replace(/^https?:\/\/(?:m\.)?tiktok\.com(?=\/)/i, 'https://www.tiktok.com');
   return url;
 }
 
 /** Canonical key used to spot the same video pasted twice. */
 export function linkKey(url: string): string {
+  const list = isPlaylist(url) && /[?&]list=([\w-]+)/.exec(url);
+  if (list) return `ytlist:${list[1]}`;
   const yt =
     /(?:v=|youtu\.be\/|shorts\/|live\/|embed\/)([\w-]{11})/i.exec(url);
   if (yt) return `yt:${yt[1]}`;
@@ -107,6 +127,11 @@ export function linkKey(url: string): string {
   if (fb) return `fb:${fb[1]}`;
   const fbShare = /(?:facebook\.com\/share\/[rv]|fb\.watch)\/([\w-]+)/i.exec(url);
   if (fbShare) return `fb:share:${fbShare[1]}`;
+  const tt = /tiktok\.com\/@[\w.-]*\/video\/(\d+)/i.exec(url);
+  if (tt) return `tt:${tt[1]}`;
+  // Short codes are case-sensitive.
+  const ttShort = /tiktok\.com\/(?:t\/)?(\w+)\/?(?:[?#]|$)/i.exec(url);
+  if (ttShort) return `tt:short:${ttShort[1]}`;
   return url.toLowerCase();
 }
 
@@ -120,7 +145,7 @@ export function extractLinks(text: string): ParsedLink[] {
     const key = linkKey(url);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ url, platform: detectPlatform(url) });
+    out.push(isPlaylist(url) ? { url, platform: null, playlist: true } : { url, platform: detectPlatform(url) });
   }
   return out;
 }

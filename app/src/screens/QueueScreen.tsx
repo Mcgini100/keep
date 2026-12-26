@@ -47,7 +47,9 @@ export function QueueScreen() {
           ? 'Nothing waiting.'
           : q.paused
             ? `Paused · ${remaining} waiting`
-            : `${remaining} ${remaining === 1 ? 'item' : 'items'} · ${limit === 1 ? 'one at a time' : `up to ${limit} at once`}`}
+            : q.waitingForWifi
+              ? `Waiting for Wi-Fi · ${remaining} waiting`
+              : `${remaining} ${remaining === 1 ? 'item' : 'items'} · ${limit === 1 ? 'one at a time' : `up to ${limit} at once`}`}
       </Text>
 
       {empty && (
@@ -85,7 +87,7 @@ export function QueueScreen() {
                     ...(i > 0
                       ? [{ icon: 'arrow-up' as const, label: 'Move to top', onPress: () => q.moveToTop(it.id) }]
                       : []),
-                    { icon: 'close' as const, label: 'Remove', onPress: () => q.remove(it.id) },
+                    { icon: 'close' as const, label: 'Remove', onPress: () => void q.remove([it.id]) },
                   ]}
                 />
               </View>
@@ -121,7 +123,7 @@ export function QueueScreen() {
                         item={it}
                         actions={[
                           { icon: 'refresh', label: 'Retry', onPress: () => q.retry(it.id), tone: 'accent' },
-                          { icon: 'close', label: 'Remove', onPress: () => q.remove(it.id) },
+                          { icon: 'close', label: 'Remove', onPress: () => void q.remove([it.id]) },
                         ]}
                       />
                     </View>

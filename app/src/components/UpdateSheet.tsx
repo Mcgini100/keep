@@ -3,6 +3,7 @@ import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatBytes } from '../lib/format';
+import { whatsNew } from '../lib/notes';
 import { useUpdates } from '../lib/updates';
 import { fonts, radius, space, type, usePalette } from '../theme';
 import { PrimaryButton, ProgressBar, TextButton } from './ui';
@@ -15,6 +16,7 @@ export function UpdateSheet() {
   const r = u.release;
   if (!r) return null;
 
+  const news = whatsNew(r.notes);
   const busy = u.status === 'downloading';
   const body =
     u.status === 'permission'
@@ -47,6 +49,16 @@ export function UpdateSheet() {
         <Text style={[type.callout, { color: u.status === 'error' ? c.danger : c.secondary, marginTop: space.m }]}>
           {body}
         </Text>
+
+        {news.length > 0 && u.status === 'available' && (
+          <View style={{ marginTop: space.l, gap: space.xs }}>
+            {news.map((line) => (
+              <Text key={line} numberOfLines={2} style={[type.callout, { color: c.text }]}>
+                · {line}
+              </Text>
+            ))}
+          </View>
+        )}
 
         {busy && (
           <View style={{ marginTop: space.l }}>

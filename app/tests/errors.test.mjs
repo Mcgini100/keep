@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { friendlyError } from '../src/lib/errors.ts';
+import { isTransientError } from '../src/lib/gears.ts';
 
 test('403 with cookies is not incorrectly diagnosed as missing login', () => {
   assert.match(friendlyError('Loading cookies\nERROR: HTTP Error 403: Forbidden'), /rejected the media request/);
@@ -30,4 +31,9 @@ test('debug command cookie options do not turn unrelated failures into login err
 test('Facebook sign-in and page changes get Facebook-specific advice', () => {
   assert.match(friendlyError('ERROR: [facebook] 123: This video is only available for registered users.', 'facebook'), /Settings → Facebook/);
   assert.match(friendlyError('ERROR: [facebook] 123: Cannot parse data', 'facebook'), /Update the engine/);
+});
+test('running out of space says so, and is not retried as a network fault', () => {
+  const raw = 'yt-dlp 2026.12.12\nIllegalStateException: There is no space left on the phone for this video';
+  assert.match(friendlyError(raw, 'youtube'), /out of storage/);
+  assert.equal(isTransientError(raw), false);
 });
