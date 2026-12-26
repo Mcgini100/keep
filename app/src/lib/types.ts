@@ -30,6 +30,11 @@ export type Item = {
   errorDetail?: string | null; // raw engine message, for "Copy details"
   localUri?: string | null;
   size?: number | null;
+  /** Estimated bytes, known once the link has been looked up. */
+  expectedSize?: number | null;
+  /** Which video of a multi-video post this is (1-based). */
+  entry?: number | null;
+  /** A copy is in the phone's Gallery (video) or Music (audio). */
   savedToPhotos?: boolean;
   /** The gear the engine chose for this item (Auto unless it shifted). */
   gear?: Gear | null;
@@ -47,6 +52,18 @@ export type Settings = {
   kind: Kind;
   quality: Quality;
   saveToPhotos: boolean;
+  /** Save audio to the phone's Music folder. */
+  saveToMusic: boolean;
+  /** Once a file is in the Gallery or Music, don't keep a second copy inside Keep. */
+  singleCopy: boolean;
+  /** Download only on Wi-Fi (or a cable), never mobile data. */
+  wifiOnly: boolean;
+  /** Embed the subtitles a video comes with. */
+  subtitles: boolean;
+  /** Notify when the queue finishes while Keep is off screen. */
+  finishedAlerts: boolean;
+  /** Links shared from another app start straight away. */
+  shareStarts: boolean;
   haptics: boolean;
   watchClipboard: boolean;
   lastEngineUpdate: number;

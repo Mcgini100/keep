@@ -13,20 +13,22 @@ function statusLine(item: Item): string {
     case 'pending':
       if (item.downshifted) return 'Connection dropped · resuming in Steady gear';
       if (item.upshifted) return 'Slow · shifting up to Turbo';
+      if (item.entry) return `Waiting · Video ${item.entry} of this post`;
       return `Waiting · ${item.kind === 'audio' ? 'Audio' : item.quality === 'best' ? 'Best quality' : `${item.quality}p`}`;
     case 'downloading': {
       if (item.preparing) return 'Getting ready…';
       const speed = formatSpeed(item.speed);
+      const size = item.expectedSize ? `~${formatBytes(item.expectedSize)}` : null;
       // Name the gear only when the engine has shifted out of Auto.
       const gear = item.gear && item.gear !== 'auto' ? GEAR_LABEL[item.gear] : null;
-      return ['Downloading', speed, gear].filter(Boolean).join(' · ');
+      return ['Downloading', speed, size, gear].filter(Boolean).join(' · ');
     }
     case 'processing':
       return item.kind === 'audio' ? 'Converting to audio…' : 'Finishing up…';
     case 'done':
       return [
         item.kind === 'audio' ? 'Audio' : 'Video',
-        item.kind === 'video' && !item.savedToPhotos ? 'Not saved to Gallery' : null,
+        item.savedToPhotos ? null : item.kind === 'video' ? 'Not in Gallery' : 'Only in Keep',
         formatDuration(item.duration),
         formatBytes(item.size),
         relativeTime(item.finishedAt),

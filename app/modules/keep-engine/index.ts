@@ -12,6 +12,21 @@ export type ProgressEvent = {
   thumbnail?: string | null;
   uploader?: string | null;
   duration?: number | null;
+  /** Estimated bytes, when the service says. */
+  expectedSize?: number | null;
+  /** Set once when the link holds several videos: their 1-based positions. */
+  entries?: number[];
+};
+
+export type NetworkState = { online: boolean; wifi: boolean };
+
+export type Probe = { title?: string | null; duration?: number | null; size?: number | null; count: number };
+
+export type SavedCopy = {
+  /** Where Keep's copy lives now: a library file, or the shared copy if it moved. */
+  uri: string;
+  galleryUri: string;
+  size: number;
 };
 
 export type DownloadResult = {
@@ -23,7 +38,10 @@ export type DownloadResult = {
   duration?: number | null;
 };
 
+/** Services with an optional sign-in. */
 export type Service = 'youtube' | 'instagram' | 'x' | 'facebook';
+/** Everything Keep downloads from. */
+export type Source = Service | 'tiktok';
 
 /** How hard the engine pushes. Chosen automatically; see src/lib/gears.ts. */
 export type Gear = 'steady' | 'auto' | 'turbo';
@@ -33,17 +51,20 @@ type NativeDownloadOptions = {
   quality: string;
   cookies: string | null;
   cookieDomain: string;
-  service: Service;
-  gear: Gear;
+  service: Source;
+  gear?: Gear;
   /** False to resume the partial files of an earlier attempt. */
-  fresh: boolean;
+  fresh?: boolean;
+  entry?: number | null;
+  subtitles?: string | null;
 };
 
-const COOKIE_DOMAIN: Record<Service, string> = {
+const COOKIE_DOMAIN: Record<Source, string> = {
   youtube: '.youtube.com',
   instagram: '.instagram.com',
   x: '.x.com',
   facebook: '.facebook.com',
+  tiktok: '.tiktok.com',
 };
 
 type NativeEngine = {
@@ -51,8 +72,19 @@ type NativeEngine = {
   update(): Promise<{ updated: boolean; version: string | null }>;
   download(id: string, url: string, options: NativeDownloadOptions): Promise<DownloadResult>;
   cancel(id: string): boolean;
-  /** Resolves with the library file actually saved, which may have been re-encoded. */
-  saveToGallery(uri: string): Promise<{ uri: string; size: number }>;
+  probe(url: string, options: NativeDownloadOptions): Promise<Probe>;
+  expandPlaylist(url: string, options: NativeDownloadOptions): Promise<{ url: string; title: string | null }[]>;
+  saveToGallery(uri: string, options: { kind: string; deleteSource: boolean }): Promise<SavedCopy>;
+  deleteMedia(uri: string): Promise<boolean>;
+  mediaSizes(uris: string[]): Promise<number[]>;
+  shareMedia(uris: string[], mime: string, title: string): Promise<boolean>;
+  writeBackup(name: string, json: string): Promise<boolean>;
+  takeSharedText(): string | null;
+  networkState(): NetworkState;
+  notifyFinished(title: string, text: string): void;
+  addListener(event: 'onShare', listener: () => void): EventSubscription;
+  addListener(event: 'onNetwork', listener: (e: NetworkState) => void): EventSubscription;
+  addListener(event: 'onNotificationAction', listener: (e: { action: 'pause' | 'cancel' }) => void): EventSubscription;
   sessionCookies(service: Service): Promise<string | null>;
   signOut(service: Service): Promise<boolean>;
   addListener(event: 'onProgress', listener: (e: ProgressEvent) => void): EventSubscription;
@@ -88,6 +120,12 @@ function engine(): NativeEngine {
   return native;
 }
 
+/** Cookies for services that have a sign-in; TikTok has none in Keep. */
+async function session(source: Source) {
+  const cookies = source === 'tiktok' ? null : await Engine.sessionCookies(source);
+  return { service: source, cookies, cookieDomain: COOKIE_DOMAIN[source] };
+}
+
 export const Engine = {
   prepare: () => engine().prepare(),
   update: () => engine().update(),
@@ -95,12 +133,42 @@ export const Engine = {
   download: async (
     id: string,
     url: string,
-    opts: { kind: string; quality: string; service: Service; gear: Gear; fresh: boolean },
-  ) => {
-    const cookies = await Engine.sessionCookies(opts.service);
-    return engine().download(id, url, { ...opts, cookies, cookieDomain: COOKIE_DOMAIN[opts.service] });
-  },
-  saveToGallery: (uri: string) => engine().saveToGallery(uri),
+    opts: {
+      kind: string;
+      quality: string;
+      service: Source;
+      gear: Gear;
+      fresh: boolean;
+      entry?: number | null;
+      subtitles?: string | null;
+    },
+  ) => engine().download(id, url, { ...opts, ...(await session(opts.service)) }),
+  /** Title and estimated size, without downloading. */
+  probe: async (url: string, opts: { kind: string; quality: string; service: Source }) =>
+    engine().probe(url, { ...opts, ...(await session(opts.service)) }),
+  /** The videos in a YouTube playlist (the first 200). */
+  expandPlaylist: async (url: string) =>
+    engine().expandPlaylist(url, { kind: 'video', quality: 'best', ...(await session('youtube')) }),
+
+  /** Copies a finished file to the Gallery (video) or Music (audio); can make that the only copy. */
+  saveToGallery: (uri: string, kind: string, deleteSource: boolean) =>
+    engine().saveToGallery(uri, { kind, deleteSource }),
+  /** False when Android won't let Keep delete the file. */
+  deleteMedia: (uri: string) => (native ? native.deleteMedia(uri) : Promise.resolve(true)),
+  /** Bytes per file, -1 when missing or unreadable. */
+  mediaSizes: (uris: string[]) => engine().mediaSizes(uris),
+  shareMedia: (uris: string[], mime: string, title: string) => engine().shareMedia(uris, mime, title),
+  writeBackup: (name: string, json: string) => engine().writeBackup(name, json),
+
+  /** Text another app shared to Keep; each share is returned once. */
+  takeSharedText: () => native?.takeSharedText() ?? null,
+  onShare: (listener: () => void): EventSubscription | null => (native ? native.addListener('onShare', listener) : null),
+  networkState: (): NetworkState => native?.networkState() ?? { online: true, wifi: true },
+  onNetwork: (listener: (e: NetworkState) => void): EventSubscription | null =>
+    native ? native.addListener('onNetwork', listener) : null,
+  onNotificationAction: (listener: (e: { action: 'pause' | 'cancel' }) => void): EventSubscription | null =>
+    native ? native.addListener('onNotificationAction', listener) : null,
+  notifyFinished: (title: string, text: string) => native?.notifyFinished(title, text),
   cancel: (id: string) => (native ? native.cancel(id) : false),
   sessionCookies: (service: Service) =>
     native ? native.sessionCookies(service).catch(() => null) : Promise.resolve(null),

@@ -1,14 +1,18 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File } from 'expo-file-system';
+import * as DocumentPicker from 'expo-document-picker';
 import * as Haptics from 'expo-haptics';
 import { Album, Asset, requestPermissionsAsync } from 'expo-media-library';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from 'react';
-import { Platform as RNPlatform } from 'react-native';
+import { AppState, PermissionsAndroid, Platform as RNPlatform } from 'react-native';
 
-import { Engine, engineAvailable } from '../../modules/keep-engine';
+import { Engine, engineAvailable, type NetworkState } from '../../modules/keep-engine';
+import { BACKUP_NAME, makeBackup, matchRestored, readBackup } from './backup';
 import { friendlyError } from './errors';
 import { Gear, isTransientError, shouldUpshift, SpeedSample } from './gears';
 import type { ParsedLink } from './links';
+import { finishedMessage, splitEntries } from './queue';
+import { createSaver } from './saver';
 import { clampConcurrency, DEFAULT_CONCURRENCY, nextToStart } from './scheduler';
 import { ACTIVE, EngineState, Item, Kind, Quality, Settings } from './types';
 
@@ -19,11 +23,22 @@ import { ACTIVE, EngineState, Item, Kind, Quality, Settings } from './types';
 const STORAGE_KEY = 'keep/state/v2';
 const ALBUM = 'Keep';
 const DAY = 24 * 60 * 60 * 1000;
+const SAVE_EVERY_MS = 1000;
+/** Error details are long; keep enough to diagnose, not enough to bloat storage. */
+const SAVED_DETAIL = 3000;
+/** Android 10+: files can go to the shared Gallery and Music without a permission. */
+export const canShareStorage = RNPlatform.OS === 'android' && Number(RNPlatform.Version) >= 29;
 
 export const defaultSettings: Settings = {
   kind: 'video',
   quality: 'best',
   saveToPhotos: true,
+  saveToMusic: true,
+  singleCopy: true,
+  wifiOnly: false,
+  subtitles: false,
+  finishedAlerts: true,
+  shareStarts: true,
   haptics: true,
   watchClipboard: RNPlatform.OS === 'android',
   lastEngineUpdate: 0,
@@ -38,6 +53,7 @@ type State = {
   items: Item[];
   settings: Settings;
   engine: EngineState;
+  network: NetworkState;
 };
 
 type Action =
@@ -45,7 +61,10 @@ type Action =
   | { type: 'add'; items: Item[] }
   | { type: 'patch'; id: string; patch: Partial<Item> }
   | { type: 'progress'; id: string; patch: Partial<Item> }
-  | { type: 'remove'; id: string }
+  | { type: 'entries'; id: string; entries: number[] }
+  | { type: 'restore'; items: Item[] }
+  | { type: 'network'; network: NetworkState }
+  | { type: 'remove'; ids: string[] }
   | { type: 'retry'; id: string }
   | { type: 'retryFailed' }
   | { type: 'clearFinished' }
@@ -60,6 +79,7 @@ const initial: State = {
   items: [],
   settings: defaultSettings,
   engine: { status: engineAvailable ? 'starting' : 'unavailable', version: null },
+  network: { online: true, wifi: true },
 };
 
 const reset = (it: Item): Item => ({
@@ -92,7 +112,15 @@ function reducer(state: State, action: Action): State {
         ),
       };
     case 'remove':
-      return { ...state, items: state.items.filter((it) => it.id !== action.id) };
+      return { ...state, items: state.items.filter((it) => !action.ids.includes(it.id)) };
+    case 'entries':
+      return { ...state, items: splitEntries(state.items, action.id, action.entries) };
+    case 'restore': {
+      const known = new Set(state.items.map((it) => it.id));
+      return { ...state, items: [...state.items, ...action.items.filter((it) => !known.has(it.id))] };
+    }
+    case 'network':
+      return { ...state, network: action.network };
     case 'retry':
       return { ...state, items: state.items.map((it) => (it.id === action.id ? reset(it) : it)) };
     case 'retryFailed':
@@ -122,16 +150,17 @@ function reducer(state: State, action: Action): State {
 
 const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
+type Saved = { saved: boolean; uri?: string; galleryUri?: string; size?: number };
+
 /**
- * Copies a video into the phone's Gallery. On Android 10+ the engine may first
- * re-encode a GIF-style clip so the Gallery can play it; the result says which
- * library file it ended up as.
+ * Copies a file to the phone's Gallery (video) or Music (audio). With
+ * `singleCopy` the shared copy replaces the one inside Keep. The engine may
+ * first re-encode a GIF-style clip so the Gallery can play it.
  */
-async function saveToPhotos(uri: string): Promise<{ saved: boolean; uri?: string; size?: number }> {
-  if (RNPlatform.OS === 'android' && Number(RNPlatform.Version) >= 29) {
-    const res = await Engine.saveToGallery(uri);
-    return { saved: true, uri: res.uri, size: res.size };
-  }
+async function saveShared(uri: string, kind: Kind, singleCopy: boolean): Promise<Saved> {
+  if (canShareStorage) return { saved: true, ...(await Engine.saveToGallery(uri, kind, singleCopy)) };
+  // Older Androids: videos only, and Keep holds on to its own copy.
+  if (kind !== 'video') return { saved: false };
   const perm = await requestPermissionsAsync(true);
   if (!perm.granted) return { saved: false };
   const album = await Album.get(ALBUM);
@@ -144,15 +173,26 @@ async function saveToPhotos(uri: string): Promise<{ saved: boolean; uri?: string
   return { saved: true };
 }
 
-export function deleteLocalFile(uri?: string | null) {
-  if (!uri) return;
+/** Deletes a file wherever it lives. False when Android won't allow it. */
+async function deleteFile(uri?: string | null): Promise<boolean> {
+  if (!uri) return true;
   try {
+    if (uri.startsWith('content://')) return await Engine.deleteMedia(uri);
     const f = new File(uri);
     if (f.exists) f.delete();
   } catch {
     // Already gone.
   }
+  return true;
 }
+
+/** Subtitle languages to embed: English, plus the phone's own language. */
+function subtitleLanguages(): string {
+  const own = Intl.DateTimeFormat().resolvedOptions().locale.split('-')[0];
+  return own && own !== 'en' ? `${own}.*,en.*` : 'en.*';
+}
+
+const isInside = (it: Item) => !!it.localUri?.startsWith('file://');
 
 // --------------------------------------------------------------------------- //
 // Context
@@ -164,9 +204,16 @@ type Ctx = State & {
   pending: Item[];
   finished: Item[];
   library: Item[];
+  /** Waiting because Keep may only use Wi-Fi and the phone isn't on it. */
+  waitingForWifi: boolean;
+  /** Bytes held inside Keep that could live in the Gallery or Music instead. */
+  insideBytes: number;
   enqueue: (links: ParsedLink[], kind: Kind, quality: Quality) => number;
   cancel: (id: string) => void;
-  remove: (id: string) => void;
+  /** Removes items; for finished ones, also deletes the file. Resolves with how many files Android refused to delete. */
+  remove: (ids: string[]) => Promise<number>;
+  /** Takes finished items off the list and leaves their Gallery or Music copies alone. */
+  forget: (ids: string[]) => void;
   retry: (id: string) => void;
   retryFailed: () => void;
   clearFinished: () => void;
@@ -176,6 +223,10 @@ type Ctx = State & {
   updateEngine: () => Promise<void>;
   retryEngine: () => Promise<void>;
   saveItemToGallery: (item: Item) => Promise<void>;
+  /** Moves every file still inside Keep out to the Gallery and Music. */
+  moveOut: () => Promise<{ moved: number; failed: number }>;
+  exportLibrary: () => Promise<{ count: number; failed: number }>;
+  importLibrary: () => Promise<{ restored: number; missing: number } | null>;
   tap: (style?: 'light' | 'success' | 'error') => void;
 };
 
@@ -190,6 +241,8 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
   const running = useRef<Set<string>>(new Set());
   // Recent speed readings per running download, for automatic gear shifts.
   const speeds = useRef(new Map<string, SpeedSample[]>());
+  // What has finished since the queue was last empty, for the notification.
+  const tally = useRef<{ done: number; failed: number; title?: string | null }>({ done: 0, failed: 0 });
 
   // ---- persistence -------------------------------------------------------- //
   useEffect(() => {
@@ -220,14 +273,32 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
     })();
   }, []);
 
+  const saver = useRef(
+    createSaver(() => {
+      const { items, paused, settings } = stateRef.current;
+      const slim = items.map((it) =>
+        it.errorDetail && it.errorDetail.length > SAVED_DETAIL ? { ...it, errorDetail: it.errorDetail.slice(-SAVED_DETAIL) } : it,
+      );
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ items: slim, paused, settings })).catch(() => {});
+    }, SAVE_EVERY_MS),
+  ).current;
+
   useEffect(() => {
-    if (!state.hydrated) return;
-    const t = setTimeout(() => {
-      const { items, paused, settings } = state;
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ items, paused, settings })).catch(() => {});
-    }, 400);
-    return () => clearTimeout(t);
-  }, [state]);
+    if (state.hydrated) saver.poke();
+  }, [state.hydrated, state.items, state.paused, state.settings, saver]);
+
+  // Leaving the app is the last safe moment to save.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => s !== 'active' && saver.flush());
+    return () => sub.remove();
+  }, [saver]);
+
+  // ---- network ------------------------------------------------------------ //
+  useEffect(() => {
+    dispatch({ type: 'network', network: Engine.networkState() });
+    const sub = Engine.onNetwork((network) => dispatch({ type: 'network', network }));
+    return () => sub?.remove();
+  }, []);
 
   // ---- feedback ----------------------------------------------------------- //
   const tap = useCallback((style: 'light' | 'success' | 'error' = 'light') => {
@@ -281,7 +352,9 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
       if (e.thumbnail) patch.thumbnail = e.thumbnail;
       if (e.uploader) patch.uploader = e.uploader;
       if (e.duration) patch.duration = e.duration;
+      if (e.expectedSize) patch.expectedSize = e.expectedSize;
       dispatch({ type: 'progress', id: e.id, patch });
+      if (e.entries && e.entries.length > 1) dispatch({ type: 'entries', id: e.id, entries: e.entries });
     });
     return () => sub?.remove();
   }, []);
@@ -304,21 +377,24 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
           service: item.platform,
           gear,
           fresh,
+          entry: item.entry,
+          subtitles: item.kind === 'video' && stateRef.current.settings.subtitles ? subtitleLanguages() : null,
         });
 
         // Still wanted? (It may have been cancelled in the last instant.)
         const now = stateRef.current.items.find((i) => i.id === item.id);
         if (!now || !ACTIVE.includes(now.status)) {
-          deleteLocalFile(res.uri);
+          void deleteFile(res.uri);
           return;
         }
 
-        let savedToPhotos = false;
-        if (item.kind === 'video' && stateRef.current.settings.saveToPhotos) {
+        const { saveToPhotos, saveToMusic, singleCopy } = stateRef.current.settings;
+        let copy: Saved = { saved: false };
+        if (item.kind === 'video' ? saveToPhotos : saveToMusic) {
           try {
-            savedToPhotos = (await saveToPhotos(res.uri)).saved;
+            copy = await saveShared(res.uri, item.kind, singleCopy);
           } catch {
-            savedToPhotos = false;
+            // The download itself is safe inside Keep; the library offers to save it again.
           }
         }
 
@@ -327,15 +403,17 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
           progress: 1,
           speed: null,
           preparing: false,
-          localUri: res.uri,
-          size: res.size,
+          localUri: copy.uri ?? res.uri,
+          size: copy.size ?? res.size,
           title: res.title ?? now.title,
           thumbnail: res.thumbnail ?? now.thumbnail,
           uploader: res.uploader ?? now.uploader,
           duration: res.duration ?? now.duration,
-          savedToPhotos,
+          savedToPhotos: copy.saved,
           finishedAt: Date.now(),
         });
+        tally.current.done += 1;
+        tally.current.title = res.title ?? now.title;
         tap('success');
       } catch (e) {
         const err = e as Error & { code?: string };
@@ -359,6 +437,7 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
             preparing: false,
           },
         });
+        if (now && ACTIVE.includes(now.status)) tally.current.failed += 1;
         tap('error');
       } finally {
         running.current.delete(item.id);
@@ -369,11 +448,39 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
     [tap],
   );
 
+  const waitingForWifi = state.settings.wifiOnly && !state.network.wifi;
+
+  /** Stops what is running and puts it back in the queue, keeping partial files. */
+  const holdRunning = useCallback(() => {
+    for (const id of [...running.current]) {
+      dispatch({ type: 'progress', id, patch: { status: 'pending', progress: 0, speed: null, preparing: false } });
+      Engine.cancel(id);
+    }
+  }, []);
+
+  // Left Wi-Fi mid-download: stop before mobile data is spent.
   useEffect(() => {
-    if (!state.hydrated || state.paused || !engineAvailable) return;
+    if (waitingForWifi) holdRunning();
+  }, [waitingForWifi, holdRunning]);
+
+  // Everything is done: say so if Keep isn't on screen to show it.
+  useEffect(() => {
+    if (!state.hydrated || running.current.size > 0) return;
+    if (state.items.some((it) => it.status === 'pending' || ACTIVE.includes(it.status))) return;
+    const { done, failed, title } = tally.current;
+    const message = finishedMessage(done, failed, title);
+    if (!message) return;
+    tally.current = { done: 0, failed: 0 };
+    if (state.settings.finishedAlerts && AppState.currentState !== 'active') {
+      Engine.notifyFinished(message.title, message.text);
+    }
+  }, [state.hydrated, state.items, state.settings.finishedAlerts]);
+
+  useEffect(() => {
+    if (!state.hydrated || state.paused || waitingForWifi || !engineAvailable) return;
     if (state.engine.status !== 'ready') return;
     for (const next of nextToStart(state.items, running.current, state.settings.concurrency)) process(next);
-  }, [state.hydrated, state.paused, state.items, state.engine.status, state.settings.concurrency, process]);
+  }, [state.hydrated, state.paused, waitingForWifi, state.items, state.engine.status, state.settings.concurrency, process]);
 
   // ---- actions ------------------------------------------------------------ //
   const enqueue = useCallback((links: ParsedLink[], kind: Kind, quality: Quality) => {
@@ -390,6 +497,7 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
         quality,
         status: 'pending',
         progress: 0,
+        title: l.title,
         addedAt: Date.now(),
       }));
     if (items.length) dispatch({ type: 'add', items });
@@ -397,14 +505,64 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const saveItemToGallery = useCallback(async (item: Item) => {
-    if (!item.localUri || item.kind !== 'video') throw new Error('Video file is unavailable.');
-    const res = await saveToPhotos(item.localUri);
+    if (!item.localUri) throw new Error('The file is unavailable.');
+    if (!isInside(item)) return; // The shared copy is the only copy.
+    const res = await saveShared(item.localUri, item.kind, stateRef.current.settings.singleCopy);
     if (!res.saved) throw new Error('Gallery access was not granted.');
     dispatch({
       type: 'patch',
       id: item.id,
       patch: { savedToPhotos: true, ...(res.uri ? { localUri: res.uri } : {}), ...(res.size ? { size: res.size } : {}) },
     });
+  }, []);
+
+  /** Gives every library file a shared copy; returns where each one is. */
+  const shareAll = useCallback(async (singleCopy: boolean) => {
+    const shared = new Map<string, { uri: string; size?: number | null }>();
+    let failed = 0;
+    for (const item of stateRef.current.items.filter((it) => it.status === 'done' && it.localUri)) {
+      if (!isInside(item)) {
+        shared.set(item.id, { uri: item.localUri!, size: item.size });
+        continue;
+      }
+      try {
+        const res = await saveShared(item.localUri!, item.kind, singleCopy);
+        if (!res.galleryUri) throw new Error('Not saved');
+        shared.set(item.id, { uri: res.galleryUri, size: res.size });
+        dispatch({ type: 'patch', id: item.id, patch: { savedToPhotos: true, localUri: res.uri, size: res.size } });
+      } catch {
+        failed += 1;
+      }
+    }
+    return { shared, failed };
+  }, []);
+
+  const moveOut = useCallback(async () => {
+    const before = stateRef.current.items.filter((it) => it.status === 'done' && isInside(it)).length;
+    const { failed } = await shareAll(true);
+    return { moved: before - failed, failed };
+  }, [shareAll]);
+
+  const exportLibrary = useCallback(async () => {
+    const items = stateRef.current.items;
+    const { shared, failed } = await shareAll(stateRef.current.settings.singleCopy);
+    const { json, count } = makeBackup(items, shared, Date.now());
+    if (count > 0) await Engine.writeBackup(BACKUP_NAME, json);
+    return { count, failed };
+  }, [shareAll]);
+
+  const importLibrary = useCallback(async () => {
+    const picked = await DocumentPicker.getDocumentAsync({ type: ['application/json', 'text/*', 'application/octet-stream'], copyToCacheDirectory: true });
+    if (picked.canceled || !picked.assets?.length) return null;
+    const items = readBackup(await new File(picked.assets[0].uri).text());
+    // After a reinstall Android sees these as another app's files, so it asks first.
+    const P = PermissionsAndroid.PERMISSIONS;
+    await PermissionsAndroid.requestMultiple(
+      Number(RNPlatform.Version) >= 33 ? [P.READ_MEDIA_VIDEO, P.READ_MEDIA_AUDIO] : [P.READ_EXTERNAL_STORAGE],
+    );
+    const found = matchRestored(items, await Engine.mediaSizes(items.map((it) => it.localUri!)));
+    dispatch({ type: 'restore', items: found });
+    return { restored: found.length, missing: items.length - found.length };
   }, []);
 
   // ---- automatic gear shifting ------------------------------------------ //
@@ -442,22 +600,35 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
     Engine.cancel(id);
   }, []);
 
-  const remove = useCallback((id: string) => {
-    const it = stateRef.current.items.find((i) => i.id === id);
-    if (it && ACTIVE.includes(it.status)) Engine.cancel(id);
-    if (it?.status === 'done') deleteLocalFile(it.localUri);
-    dispatch({ type: 'remove', id });
+  const remove = useCallback(async (ids: string[]) => {
+    const items = stateRef.current.items.filter((i) => ids.includes(i.id));
+    for (const it of items) if (ACTIVE.includes(it.status)) Engine.cancel(it.id);
+    dispatch({ type: 'remove', ids });
+    const results = await Promise.all(items.filter((it) => it.status === 'done').map((it) => deleteFile(it.localUri)));
+    return results.filter((ok) => !ok).length;
+  }, []);
+
+  const forget = useCallback((ids: string[]) => {
+    for (const it of stateRef.current.items) {
+      // A second copy inside Keep would be unreachable once the item is gone.
+      if (ids.includes(it.id) && it.status === 'done' && isInside(it)) void deleteFile(it.localUri);
+    }
+    dispatch({ type: 'remove', ids });
   }, []);
 
   const setPaused = useCallback((paused: boolean) => {
-    if (paused) {
-      for (const id of [...running.current]) {
-        dispatch({ type: 'patch', id, patch: { status: 'pending', progress: 0, speed: null, preparing: false } });
-        Engine.cancel(id);
-      }
-    }
+    if (paused) holdRunning();
     dispatch({ type: 'pause', paused });
-  }, []);
+  }, [holdRunning]);
+
+  // Buttons on the download notification.
+  useEffect(() => {
+    const sub = Engine.onNotificationAction(({ action }) => {
+      if (action === 'pause') setPaused(true);
+      else for (const id of [...running.current]) cancel(id);
+    });
+    return () => sub?.remove();
+  }, [setPaused, cancel]);
 
   const value = useMemo<Ctx>(() => {
     const items = state.items;
@@ -467,9 +638,12 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
       pending: items.filter((i) => i.status === 'pending'),
       finished: items.filter((i) => i.status === 'failed' || i.status === 'cancelled'),
       library: items.filter((i) => i.status === 'done').sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0)),
+      waitingForWifi,
+      insideBytes: items.reduce((n, i) => (i.status === 'done' && isInside(i) ? n + (i.size ?? 0) : n), 0),
       enqueue,
       cancel,
       remove,
+      forget,
       retry: (id) => dispatch({ type: 'retry', id }),
       retryFailed: () => dispatch({ type: 'retryFailed' }),
       clearFinished: () => dispatch({ type: 'clearFinished' }),
@@ -483,9 +657,12 @@ export function QueueProvider({ children }: { children: React.ReactNode }) {
       updateEngine,
       retryEngine,
       saveItemToGallery,
+      moveOut,
+      exportLibrary,
+      importLibrary,
       tap,
     };
-  }, [state, enqueue, cancel, remove, setPaused, updateEngine, retryEngine, saveItemToGallery, tap]);
+  }, [state, waitingForWifi, enqueue, cancel, remove, forget, moveOut, exportLibrary, importLibrary, setPaused, updateEngine, retryEngine, saveItemToGallery, tap]);
 
   return <QueueContext.Provider value={value}>{children}</QueueContext.Provider>;
 }

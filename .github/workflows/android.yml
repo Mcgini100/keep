@@ -26,6 +26,8 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # release notes compare against the previous tag
 
       - uses: actions/setup-node@v4
         with:
@@ -49,6 +51,12 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
+      - name: Engine contract tests
+        working-directory: .
+        run: |
+          pip install -q yt-dlp
+          python3 -m unittest discover -s tests -v
+
       - name: Generate Android project
         run: npx expo prebuild --platform android --no-install --clean
 
@@ -68,11 +76,38 @@ jobs:
           msg=$(grep -E "^e: |error:|What went wrong|FAILURE|> " build.log | grep -v "^> Task" | head -40 | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
           echo "::error title=Gradle build failed::${msg}"
 
+      # Gradle signs with Expo's public template key. See docs/SIGNING.md.
+      - name: Rehearse the move to a private key
+        if: github.event_name == 'pull_request'
+        env:
+          KEEP_KEYSTORE_PASSWORD: rehearsal
+          KEEP_KEY_ALIAS: rehearsal
+        run: |
+          keytool -genkeypair -keystore "$RUNNER_TEMP/rehearsal.jks" -alias rehearsal -storepass rehearsal \
+            -keyalg RSA -keysize 4096 -validity 30 -dname CN=rehearsal
+          ../scripts/sign-release.sh android/app/build/outputs/apk/release/app-release.apk \
+            android/app/debug.keystore "$RUNNER_TEMP/rehearsal.jks" "$RUNNER_TEMP/rehearsal.apk"
+
       - name: Collect APK
         id: apk
+        env:
+          KEEP_KEYSTORE_BASE64: ${{ secrets.KEEP_KEYSTORE_BASE64 }}
+          KEEP_KEYSTORE_PASSWORD: ${{ secrets.KEEP_KEYSTORE_PASSWORD }}
+          KEEP_KEY_ALIAS: ${{ secrets.KEEP_KEY_ALIAS }}
         run: |
           mkdir -p ../dist
-          cp android/app/build/outputs/apk/release/app-release.apk ../dist/keep.apk
+          built=android/app/build/outputs/apk/release/app-release.apk
+          if [ -n "$KEEP_KEYSTORE_BASE64" ]; then
+            base64 -d <<<"$KEEP_KEYSTORE_BASE64" > "$RUNNER_TEMP/keep.jks"
+            ../scripts/sign-release.sh "$built" android/app/debug.keystore "$RUNNER_TEMP/keep.jks" ../dist/keep.apk
+            rm "$RUNNER_TEMP/keep.jks"
+          elif [ "${{ vars.KEEP_REQUIRE_PRIVATE_KEY }}" = true ] && [ "${{ github.event_name }}" != pull_request ]; then
+            echo "::error::The signing secrets are missing. Phones that already have the private key would reject this build."
+            exit 1
+          else
+            echo "::warning::Signed with the public template key. See docs/SIGNING.md."
+            cp "$built" ../dist/keep.apk
+          fi
           ls -la ../dist
           echo "size=$(du -h ../dist/keep.apk | cut -f1)" >> "$GITHUB_OUTPUT"
 
@@ -81,6 +116,17 @@ jobs:
           name: keep-apk
           path: dist/keep.apk
           if-no-files-found: error
+
+      - name: Release notes
+        run: |
+          {
+            echo "## What's new"
+            python3 ../scripts/release_notes.py
+            echo
+            echo "## Install"
+            echo "Download **keep.apk** below, open it, and allow installing from your browser if asked."
+            echo "Size: ${{ steps.apk.outputs.size }} · arm64 phones (almost every phone since 2017)."
+          } | tee ../dist/notes.md
 
       - name: Publish release
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -91,6 +137,4 @@ jobs:
           target_commitish: ${{ github.sha }}
           make_latest: true
           files: dist/keep.apk
-          body: |
-            Install on Android: download **keep.apk** below, open it, and allow installing from your browser if asked.
-            Size: ${{ steps.apk.outputs.size }} · arm64 phones (almost every phone since 2017).
+          body_path: dist/notes.md

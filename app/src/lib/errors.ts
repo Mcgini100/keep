@@ -5,6 +5,7 @@ export function friendlyError(raw: string | undefined, platform?: string): strin
   if (!msg) return 'Download failed.';
   if (l.includes('no supported javascript runtime') || l.includes('challenge solving failed') || l.includes('n challenge'))
     return 'YouTube’s player challenge failed. Update the engine, then retry. Copy error details if it persists.';
+  if (l.includes('no space')) return 'Your phone is out of storage.';
   if (l.includes('429') || (l.includes('rate') && l.includes('limit')))
     return 'The service is limiting requests. Wait before retrying; repeated sign-ins may not help.';
   if (l.includes('403') || l.includes('po token') || l.includes('po_token'))
@@ -22,7 +23,9 @@ export function friendlyError(raw: string | undefined, platform?: string): strin
         ? 'This post is protected or marked sensitive. Go to Settings → X → Sign in.'
         : platform === 'facebook'
           ? 'This video is only for signed-in viewers. Go to Settings → Facebook → Sign in.'
-          : 'This video is private or needs a sign-in. Try Settings → YouTube → Sign in.';
+          : platform === 'tiktok'
+            ? 'This TikTok is private or needs a sign-in, which Keep doesn’t have for TikTok.'
+            : 'This video is private or needs a sign-in. Try Settings → YouTube → Sign in.';
   if (l.includes('unavailable') || l.includes('removed') || l.includes('does not exist') || l.includes('404'))
     return 'This video is no longer available.';
   if (l.includes('unsupported url')) return "This link isn't supported.";
@@ -34,7 +37,6 @@ export function friendlyError(raw: string | undefined, platform?: string): strin
     return "Couldn't find a playable version. Try another quality, or update the engine in Settings.";
   if (l.includes('unable to download') || l.includes('network') || l.includes('timed out') || l.includes('resolve'))
     return 'Network problem. Check your connection and retry.';
-  if (l.includes('no space')) return 'Your phone is out of storage.';
   const summary = msg.split('\n').reverse().find((line) => line.includes('ERROR:'))?.split('ERROR:').slice(1).join('ERROR:').trim() || msg;
   return summary.length > 160 ? `${summary.slice(0, 157)}…` : summary;
 }

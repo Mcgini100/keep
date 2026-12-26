@@ -277,7 +277,9 @@ export function PlatformMark({ platform, size = 14 }: { platform: Platform | nul
           ? 'logo-x'
           : platform === 'facebook'
             ? 'logo-facebook'
-            : 'link';
+            : platform === 'tiktok'
+              ? 'logo-tiktok'
+              : 'link';
   return <Ionicons name={name} size={size} color={c.secondary} />;
 }
 
